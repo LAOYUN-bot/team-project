@@ -170,7 +170,7 @@ cmd /c "python mcp-server\server.py < tools\mcp-requests.jsonl > target\mcp-out.
 node tools/mcp-verify.mjs target/mcp-out.jsonl
 ```
 
-实测结果：**63 + 60 + 862 + 6 + 13 = 1004 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 92.3%、MRR = 0.951（Zilliz Cloud 真实实例复跑一致）。
+实测结果：**63 + 60 + 862 + 6 + 13 = 1004 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 90.4%、MRR = 0.935（12 篇语料 / 42 片段，Zilliz Cloud 真实实例复跑一致）。
 
 可选（**需要能启动无头浏览器的机器**）：真实渲染自检，用 CDP 驱动本机 Edge，
 自动登录 → 逐页导航 → 截图 → 收集 JS 异常与 4xx/5xx：
@@ -360,7 +360,7 @@ team-project/
    异常分类与降级逻辑，但开发机无网络与 API Key，默认 `provider=mock`。
    配 `DEEPSEEK_API_KEY` 并把 `a02.ai.provider` 改为 `openai` 即可切换（改配置不改代码）。
 2. **向量化默认是本地 hashing 向量**（离线可用，捕捉字面相似度），可切 Ollama qwen3-embedding（1024 维、语义）；
-   RAG 评测：初始配置 Recall@5=100%、Recall@1=63.5%、MRR=0.783；语义向量 + 混合检索后 Recall@5=100%、Recall@1=92.3%、MRR=0.951。
+   RAG 评测：初始配置 Recall@5=100%、Recall@1=63.5%、MRR=0.783；语义向量 + 混合检索后 Recall@5=100%、Recall@1=92.3%（10 篇）/90.4%（12 篇，含 ESCO）、MRR=0.935。
 3. **前端为手写 SVG 图表**，非 ECharts；已覆盖雷达/进度环/成长曲线/热力图四类图表。
 4. **限流与缓存为进程内实现**，多实例部署需替换为 Redis 令牌桶。
 5. **未做正式压测**：`llm_call_log` 已记录每次调用耗时，可作压测基线；文档不宣称达标。
