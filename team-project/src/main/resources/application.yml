@@ -107,7 +107,7 @@ a02:
       overlap: 60        # 块间重叠（文档要求 50-80 字）
     top-k: 5
     min-score: 0.12      # 余弦相关度阈值（第一判据）
-    min-coverage: 0.3    # 问题实词在片段中的覆盖率阈值（第二判据，防跑题强答）
+    min-coverage: 0.6    # 问题实词「字符」覆盖阈值（第二判据，防跑题强答；字符级对中文不分词更稳，实测相关问句 0.8+、跑题 0–0.4）
     auto-ingest: true    # 启动时自动切块 + 向量化
     # 混合检索：向量召回候选 → 余弦阈值过滤 → 余弦归一化 + 关键词覆盖 加权重排
     hybrid:
@@ -122,7 +122,7 @@ a02:
       collection: ${MILVUS_COLLECTION:a02_kb_chunk}
       # 维度不再写死：由 EmbeddingService.dimension() 决定（local=256 / qwen3=1024），
       # 非 256 维时集合名自动追加 _d<dim> 后缀（如 a02_kb_chunk_d1024），避免混库
-      timeout-ms: 3000                            # 启动探测超时；失败自动回退 jdbc
+      timeout-ms:        # 启动探测超时；云端/托管实例建议 30000；失败自动回退 jdbc
 
   security:
     jwt:

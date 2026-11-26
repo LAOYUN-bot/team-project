@@ -186,8 +186,11 @@ public class MilvusVectorStore implements VectorStore {
         if (!(data instanceof List<?> outer) || outer.isEmpty()) {
             return List.of();
         }
+        // Milvus/Zilliz 单条 query 的 data 可能是「扁平行列表」，也可能是按 query 分组的嵌套列表。
+        // 两种都兼容：首元素是列表则取该组，否则直接把 data 当作行列表。
         Object first = outer.get(0);
-        if (!(first instanceof List<?> rows)) {
+        List<?> rows = (first instanceof List<?> nested) ? nested : outer;
+        if (rows.isEmpty()) {
             return List.of();
         }
         List<ChunkHit> hits = new ArrayList<>(rows.size());

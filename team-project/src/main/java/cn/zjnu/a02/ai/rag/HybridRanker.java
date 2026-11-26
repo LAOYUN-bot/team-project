@@ -49,6 +49,45 @@ final class HybridRanker {
     }
 
     /**
+     * 字符级覆盖度：问题实词「字」在候选正文里出现的比例，取值 0–1。
+     *
+     * <p><b>为什么不直接用二元组覆盖度</b>：中文没有分词器时，二元组会把
+     * 「后端岗位」切出「端岗」「位需」这类跨词边界的碎片，分母被稀释，导致
+     * 相关的长片段反而低于不相关的短句（实测「Java 后端岗位…」0.14 &lt;
+     * 「帮我写一首诗」0.33）。字符级覆盖率对切分不敏感：相关问句 0.8–1.0，
+     * 跑题问句 0–0.4，可以直接用 0.6 作拒绝阈值。
+     */
+    static double charCoverage(String question, String content) {
+        Set<String> wanted = contentChars(question);
+        if (wanted.isEmpty() || content == null || content.isEmpty()) {
+            return 0;
+        }
+        int hit = 0;
+        for (String ch : wanted) {
+            if (content.contains(ch)) {
+                hit++;
+            }
+        }
+        return (double) hit / wanted.size();
+    }
+
+    /** 问题里的实词字符（去掉虚词、标点、空白，去重）。 */
+    static Set<String> contentChars(String question) {
+        Set<String> chars = new LinkedHashSet<>();
+        if (question == null) {
+            return chars;
+        }
+        for (int i = 0; i < question.length(); i++) {
+            String ch = String.valueOf(question.charAt(i));
+            if (ch.isBlank() || STOP_CHARS.contains(ch) || "，。！？、；：（）()?.,!".contains(ch)) {
+                continue;
+            }
+            chars.add(ch);
+        }
+        return chars;
+    }
+
+    /**
      * 把问题切成实词集合：复用 {@link LocalEmbedding} 的分词（中文二元组 + 英文词），
      * 去掉单字与虚词，避免「的」「了」这类字制造假命中。
      */

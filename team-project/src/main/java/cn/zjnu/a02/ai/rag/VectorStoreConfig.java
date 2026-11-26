@@ -34,6 +34,19 @@ public class VectorStoreConfig {
 
     private static final int HASH_DIMENSION = LocalEmbedding.DIMENSION;
 
+    /** 超时配置容错：未配置、空串、非数字都回落到 3000ms（云端实例建议显式设 MILVUS_TIMEOUT_MS=30000）。 */
+    private static int parseTimeout(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return 3000;
+        }
+        try {
+            int v = Integer.parseInt(raw.trim());
+            return v > 0 ? v : 3000;
+        } catch (NumberFormatException e) {
+            return 3000;
+        }
+    }
+
     @Bean
     @Primary
     public VectorStore vectorStore(
@@ -44,8 +57,9 @@ public class VectorStoreConfig {
             @Value("${a02.rag.milvus.uri:http://127.0.0.1:19530}") String uri,
             @Value("${a02.rag.milvus.token:root:Milvus}") String token,
             @Value("${a02.rag.milvus.collection:a02_kb_chunk}") String collection,
-            @Value("${a02.rag.milvus.timeout-ms:3000}") int timeoutMs) {
+            @Value("${a02.rag.milvus.timeout-ms:3000}") String timeoutMsRaw) {
 
+        int timeoutMs = parseTimeout(timeoutMsRaw);
         int dimension = embeddingService.dimension();
         String effectiveCollection = dimension == HASH_DIMENSION
                 ? collection

@@ -93,9 +93,19 @@ set RAG_STORE=milvus
 1. **必须 TLS**：托管实例只开 443，URI 用 `https://`（客户端同时支持 http/https）。
 2. **新建集合要建索引**：Zilliz 免费档对「未建索引的集合」会拒绝 load；本项目创建集合时已带 `AUTOINDEX + COSINE`，正常无需手工操作。
 
-> 本机现状（2026-11-26 核查）：HTTPS 出网被校园网/防火墙拦截（curl 返回 000、`Invoke-WebRequest` 报「基础连接已经关闭: 接收时发生错误」），
-> 因此 Zilliz Cloud 未在本机实测；端到端联调用的是本地 `_tools/mock_milvus.py`（同协议、同端点），证明客户端报文正确。
-> 有可访问网络的环境按上面三条环境变量即可切换，无需改代码。
+> **本机实测（2026-11-26）**：Zilliz Cloud Serverless 免费实例已联调通过 —— 
+> 集合 `a02_kb_chunk_d1024`（dim=1024、COSINE、AUTOINDEX）由客户端自动创建并 load，
+> 摄取 10 份文档 / 32 个片段耗时 4046ms，`POST /api/kb/eval` 复跑 Recall@5=100%、
+> Recall@1=92.3%、MRR=0.951、failures=0。两个与托管实例相关的坑已写进代码：
+>
+> 1. **冷启动慢 + 超时**：首次 `collections/create` 可能 >30s，默认 3000ms 超时会直接回退 JDBC，
+>    请显式设 `MILVUS_TIMEOUT_MS=60000`（客户端对空串/非数字也会回落到 3000，不会启动失败）。
+> 2. **search 响应是扁平数组**：单条 query 时 Zilliz 返回 `data:[{...},{...}]`，而本地 mock 返回
+>    `data:[[{...}]]`；客户端现在两种形态都兼容（`MilvusVectorStore.search`），否则会出现
+>    「摄取成功、统计正常、检索恒为空」的假象。
+>
+> 另注：本机 PowerShell 的 HTTPS 不可用（`SEC_E_NO_CREDENTIALS`，schannel 栈问题），
+> 用 `Invoke-WebRequest` 测 Zilliz 会误判成「网络被拦」；Java / Node 自带 TLS 栈可正常访问。
 
 ### 方案 C：不装 Milvus（默认，零组件）
 
@@ -160,7 +170,7 @@ curl -s -X POST http://localhost:8080/api/kb/eval -H "Authorization: Bearer <tok
 | --- | --- | --- | --- | --- | --- |
 | JDBC + 哈希 256（初始） | 100% | 63.5% | 0.783 | 98.1% | 0% |
 | Milvus(mock) + 哈希 256（扩语料后，未加混合检索） | 92.3% | 53.8% | 0.682 | 92.3% | 0% |
-| **Milvus(mock) + qwen3 1024 + 混合检索** | **100%** | **92.3%** | **0.951** | **100%** | 0% |
+| **Milvus + qwen3 1024 + 混合检索**（mock 与真实 Zilliz 一致） | **100%** | **92.3%** | **0.951** | **100%** | 0% |
 
 第三行是当前默认推荐组合：语义向量解决同义表达，混合检索解决「短问句被长片段稀释」，两者叠加后 Recall@1 从 53.8% 回到 92.3%，且 52 条全部命中期望文档。
 

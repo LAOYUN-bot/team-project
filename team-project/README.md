@@ -157,7 +157,7 @@ node tools/charts-test.mjs
 #    105 个 CSS 类都有定义、静态资源齐全、文案无开发用语、路由与视图连通
 node tools/ui-static-check.mjs
 
-# 4) 单元测试：61 项（雷达公式 / 结构化输出契约 / 安全与隐私 / Milvus 客户端 / 混合排序 / Ollama 向量）
+# 4) 单元测试：63 项（雷达公式 / 结构化输出契约 / 安全与隐私 / Milvus 客户端 / 混合排序 / 覆盖率判据 / Ollama 向量）
 mvn -o test-compile
 mvn -o dependency:build-classpath "-Dmdep.includeScope=test" "-Dmdep.outputFile=target/cp-test.txt"
 java -cp "target/classes;target/test-classes;$(Get-Content target/cp-test.txt -Raw)" cn.zjnu.a02.SelfTestRunner
@@ -170,7 +170,7 @@ cmd /c "python mcp-server\server.py < tools\mcp-requests.jsonl > target\mcp-out.
 node tools/mcp-verify.mjs target/mcp-out.jsonl
 ```
 
-实测结果：**61 + 60 + 862 + 6 + 13 = 1002 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 92.3%。
+实测结果：**63 + 60 + 862 + 6 + 13 = 1004 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 92.3%、MRR = 0.951（Zilliz Cloud 真实实例复跑一致）。
 
 可选（**需要能启动无头浏览器的机器**）：真实渲染自检，用 CDP 驱动本机 Edge，
 自动登录 → 逐页导航 → 截图 → 收集 JS 异常与 4xx/5xx：
@@ -274,7 +274,7 @@ $env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名�
 | **技术架构与 AI 伦理设计说明**（v2.0 §5.6） | 架构与伦理 | `docs/04-架构与伦理设计.md` | ✅ |
 | **原型演示视频**（3–5 分钟，含 AI 功能实拍） | 分镜脚本 + 逐镜操作 | `docs/07-演示视频脚本.md` | ✅ 脚本就绪，**待录制** |
 | **项目源代码**（README 指引可复现 + AI 使用说明） | 本仓库 | `README.md` `run.ps1` | ✅ |
-| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（1002 项检查 + RAG 评测） | ✅ |
+| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（1004 项检查 + RAG 评测） | ✅ |
 | **用户测试反馈与迭代记录** | 测试与迭代 | `docs/05-测试与迭代记录.md` | ⚠ 用户测试待实机执行 |
 | **个人总结**（每人 1 份） | 模板 + 示例 | `docs/个人总结/` | ⏳ 待各成员填写 |
 | **5 份实验报告**（含 AI 使用记录） | 5 份带本项目代码的模板 | `docs/实验报告/` | ⏳ 待各成员补截图与反思 |
@@ -336,7 +336,7 @@ team-project/
 │  └─ static/                   ← 前端（无需构建，唯一入口 index.html）
 │     ├─ index.html  css/app.css
 │     └─ js/{api.js, charts.js, app.js}
-├─ src/test/java/               ← 61 个单元测试 + 离线执行器 SelfTestRunner
+├─ src/test/java/               ← 63 个单元测试 + 离线执行器 SelfTestRunner
 ├─ mcp-server/                  ← 自建 MCP Server（P2 可选，Python stdio + HTTP）
 ├─ tools/                       ← 零依赖自检脚本（接口 60 项 / 图表 862 断言 / 前端静态 6 项 / MCP 13 项 / RAG 评测）
 │  └─ ui-render-check.mjs       ← 需真实浏览器，CDP 逐页截图 + 抓 JS 异常（本机沙箱不可用）

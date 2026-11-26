@@ -5,4 +5,9 @@ _plan_dump.txt
 _dump_docx.py
 _tools/*.log
 _tools/*.txt
+_tools/a.json
+_tools/q.json
+_tools/s.json
+_tools/ask_body.json
+_tools/ask_resp.json
 zilliz-cloud-*.txt

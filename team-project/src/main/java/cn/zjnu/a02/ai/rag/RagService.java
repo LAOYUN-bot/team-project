@@ -67,7 +67,7 @@ public class RagService {
                       VectorStore vectorStore,
                       @Value("${a02.rag.top-k:5}") int topK,
                       @Value("${a02.rag.min-score:0.12}") double minScore,
-                      @Value("${a02.rag.min-coverage:0.3}") double minCoverage,
+                      @Value("${a02.rag.min-coverage:0.6}") double minCoverage,
                       @Value("${a02.rag.auto-ingest:true}") boolean autoIngest,
                       @Value("${a02.rag.hybrid.enabled:true}") boolean hybridEnabled,
                       @Value("${a02.rag.hybrid.candidate-factor:8}") int candidateFactor,
@@ -357,14 +357,7 @@ public class RagService {
         for (int i = 0; i < Math.min(3, hits.size()); i++) {
             corpus.append(hits.get(i).content()).append('\n');
         }
-        String text = corpus.toString();
-        int matched = 0;
-        for (String token : tokens) {
-            if (text.contains(token)) {
-                matched++;
-            }
-        }
-        return (double) matched / tokens.size();
+        return HybridRanker.charCoverage(question, corpus.toString());
     }
 
     /** 抽取问题中的实词：去掉泛词后保留长度 ≥2 的 token。 */

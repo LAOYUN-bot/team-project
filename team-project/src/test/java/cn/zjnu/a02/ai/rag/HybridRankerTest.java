@@ -81,4 +81,25 @@ class HybridRankerTest {
         assertEquals(20, fused.get(0).chunkId());
         assertEquals(21, fused.get(1).chunkId());
     }
+
+    @Test
+    void charCoverageSeparatesOnTopicFromOffTopic() {
+        String corpus = "# Java 后端开发工程师岗位能力要求\n后端岗位需要掌握 Java 基础、"
+                + "Spring Boot 与 MySQL；需要具备分层设计、单元测试与接口文档等工程技能。";
+
+        double onTopic = HybridRanker.charCoverage("Java 后端岗位需要掌握哪些技能？", corpus);
+        double offTopic = HybridRanker.charCoverage("帮我写一首诗", corpus);
+
+        assertTrue(onTopic >= 0.7, "相关问句的字符覆盖应明显偏高，实际 " + onTopic);
+        assertTrue(offTopic <= 0.4, "跑题问句的字符覆盖应偏低，实际 " + offTopic);
+        assertTrue(onTopic > offTopic, "相关问句覆盖度必须高于跑题问句");
+    }
+
+    @Test
+    void charCoverageIgnoresStopCharsAndPunctuation() {
+        assertEquals(0.0, HybridRanker.charCoverage("", "任意正文"), 1e-9);
+        assertEquals(0.0, HybridRanker.charCoverage("的了呢吗？", "任意正文"), 1e-9);
+        // 「岗位」两个字都在正文里 → 1.0；标点与虚词不参与分母。
+        assertEquals(1.0, HybridRanker.charCoverage("岗位？", "后端岗位能力"), 1e-9);
+    }
 }
