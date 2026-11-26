@@ -120,7 +120,8 @@ a02:
       uri: ${MILVUS_URI:http://127.0.0.1:19530}   # Milvus 服务地址（REST v2 与 gRPC 同端口）
       token: ${MILVUS_TOKEN:root:Milvus}          # Authorization: Bearer <token>
       collection: ${MILVUS_COLLECTION:a02_kb_chunk}
-      dimension: 256                              # 与 LocalEmbedding.DIMENSION 保持一致
+      # 维度不再写死：由 EmbeddingService.dimension() 决定（local=256 / qwen3=1024），
+      # 非 256 维时集合名自动追加 _d<dim> 后缀（如 a02_kb_chunk_d1024），避免混库
       timeout-ms: 3000                            # 启动探测超时；失败自动回退 jdbc
 
   security:
