@@ -46,6 +46,7 @@ public class RagService {
     private static final Logger log = LoggerFactory.getLogger(RagService.class);
 
     private final Db db;
+    private final KbCorpusRegistry corpusRegistry;
     private final TextChunker chunker;
     private final EmbeddingService embeddingService;
     private final LocalEmbedding localEmbedding;
@@ -54,8 +55,12 @@ public class RagService {
     private final double minScore;
     private final double minCoverage;
     private final boolean autoIngest;
+    private final boolean hybridEnabled;
+    private final int candidateFactor;
+    private final double keywordWeight;
 
     public RagService(Db db,
+                      KbCorpusRegistry corpusRegistry,
                       TextChunker chunker,
                       EmbeddingService embeddingService,
                       LocalEmbedding localEmbedding,
@@ -63,8 +68,12 @@ public class RagService {
                       @Value("${a02.rag.top-k:5}") int topK,
                       @Value("${a02.rag.min-score:0.12}") double minScore,
                       @Value("${a02.rag.min-coverage:0.3}") double minCoverage,
-                      @Value("${a02.rag.auto-ingest:true}") boolean autoIngest) {
+                      @Value("${a02.rag.auto-ingest:true}") boolean autoIngest,
+                      @Value("${a02.rag.hybrid.enabled:true}") boolean hybridEnabled,
+                      @Value("${a02.rag.hybrid.candidate-factor:8}") int candidateFactor,
+                      @Value("${a02.rag.hybrid.keyword-weight:2.0}") double keywordWeight) {
         this.db = db;
+        this.corpusRegistry = corpusRegistry;
         this.chunker = chunker;
         this.embeddingService = embeddingService;
         this.localEmbedding = localEmbedding;
@@ -73,6 +82,9 @@ public class RagService {
         this.minScore = minScore;
         this.minCoverage = minCoverage;
         this.autoIngest = autoIngest;
+        this.hybridEnabled = hybridEnabled;
+        this.candidateFactor = Math.max(1, candidateFactor);
+        this.keywordWeight = keywordWeight;
     }
 
     // ------------------------------------------------------------------
@@ -112,9 +124,18 @@ public class RagService {
         }
         try {
             long existing = vectorStore.count();
-            if (existing > 0) {
-                log.info("知识库已有 {} 个片段，跳过重新摄取", existing);
+            // 先登记语料文件，再判断「是否真的都已入库」：
+            // 只看片段数>0 会漏掉「新增了资料但向量库还是旧的」的情况（尤其向量库是
+            // 持久化服务、重启后数据仍在时），因此还要检查有没有 chunk_count=0 的文档。
+            int registered = corpusRegistry.ensureRegistered();
+            long missing = db.count("SELECT COUNT(*) FROM kb_doc_ref WHERE chunk_count IS NULL OR chunk_count=0");
+            if (existing > 0 && missing == 0) {
+                log.info("知识库已有 {} 个片段、{} 份文档全部入库，跳过重新摄取", existing,
+                        db.count("SELECT COUNT(*) FROM kb_doc_ref"));
                 return;
+            }
+            if (registered > 0) {
+                log.info("检测到 {} 份新语料，重建知识库", registered);
             }
             IngestReport report = ingest();
             log.info("RAG 知识库摄取完成：{} 份文档，{} 个片段，耗时 {}ms",
@@ -128,6 +149,11 @@ public class RagService {
     @Transactional
     public IngestReport ingest() {
         long start = System.currentTimeMillis();
+        // 先把新增语料文件登记进 kb_doc_ref：文件即入库，避免「加了文档却检索不到」
+        int registered = corpusRegistry.ensureRegistered();
+        if (registered > 0) {
+            log.info("新增语料登记 {} 份", registered);
+        }
         List<Map<String, Object>> docs = db.list(
                 "SELECT id, code, title, source, category FROM kb_doc_ref WHERE code IS NOT NULL ORDER BY id");
         int totalChunks = 0;
@@ -146,32 +172,51 @@ public class RagService {
                 details.add(code + "：切块结果为空，已跳过");
                 continue;
             }
-            List<float[]> vectors = new ArrayList<>(chunks.size());
             String docTitle = String.valueOf(doc.get("title"));
+            // 向量文本 = 文档标题 + 正文（剔除标题行）。
+            // 拼接标题是关键：同属一篇文档的所有片段共享「Java 后端」这类文档级语义，
+            // 否则只含「MySQL/SQL」的片段会输给其他文档里泛泛提到「数据」的片段。
+            // 同时剔除片段内的标题行——它们与问题字面高度重合却不含答案。
+            List<String> texts = new ArrayList<>(chunks.size());
             for (TextChunker.Chunk chunk : chunks) {
-                // 向量文本 = 文档标题 + 正文（剔除标题行）。
-                // 拼接标题是关键：同属一篇文档的所有片段共享「Java 后端」这类文档级语义，
-                // 否则只含「MySQL/SQL」的片段会输给其他文档里泛泛提到「数据」的片段。
-                // 同时剔除片段内的标题行——它们与问题字面高度重合却不含答案。
-                vectors.add(embeddingService.embed(docTitle + "\n" + bodyForEmbedding(chunk.content())));
+                texts.add(docTitle + "\n" + bodyForEmbedding(chunk.content()));
             }
-            vectorStore.replaceDoc(((Number) doc.get("id")).longValue(), code, chunks, vectors,
+            // 批量向量化：Ollama 一次 HTTP 处理整篇文档，256 维哈希实现内部也是逐条计算。
+            // 失败时 embedAll 已做逐条回退，因此这里只校验数量，避免「向量与片段错位」。
+            List<float[]> vectors = embeddingService.embedAll(texts);
+            if (vectors.size() != chunks.size()) {
+                details.add(code + "：向量数量与片段数量不一致（" + vectors.size() + "/" + chunks.size() + "），已跳过");
+                continue;
+            }
+            vectorStore.replaceDoc(((Number) doc.get("id")).longValue(), code, docTitle, chunks, vectors,
                     String.valueOf(doc.get("source")),
                     doc.get("category") == null ? "" : String.valueOf(doc.get("category")));
             totalChunks += chunks.size();
             processedDocs++;
+            db.update("UPDATE kb_doc_ref SET chunk_count=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    chunks.size(), doc.get("id"));
             details.add(code + "：" + chunks.size() + " 个片段");
         }
         return new IngestReport(processedDocs, totalChunks,
                 System.currentTimeMillis() - start, details);
     }
 
+    /**
+     * 读取语料正文。
+     *
+     * <p>内置语料放在 {@code kb/}，外部资料放在 {@code kb/external/}（与
+     * {@link KbCorpusRegistry} 的扫描规则保持一致）；先找内置，再找外部，
+     * 避免「登记成功但正文读不到」的静默失效。
+     */
     private String readCorpus(String code) {
-        try (InputStream in = new ClassPathResource("kb/" + code + ".md").getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return null;
+        for (String path : new String[] {"kb/" + code + ".md", "kb/external/" + code + ".md"}) {
+            try (InputStream in = new ClassPathResource(path).getInputStream()) {
+                return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            } catch (Exception ignored) {
+                // 继续找下一个位置
+            }
         }
+        return null;
     }
 
     /** 去掉 markdown 标题行后的正文，用于计算向量。 */
@@ -220,7 +265,29 @@ public class RagService {
 
     private List<SearchHit> doSearch(String query, int k) {
         float[] queryVector = embeddingService.embed(query);
-        List<VectorStore.ChunkHit> raw = vectorStore.search(queryVector, k);
+        // 混合检索：先放大候选集，再用「向量名次 + 关键词名次」的 RRF 融合重排。
+        // 只重排不扩召回——候选之外的内容关键词也救不回来，所以候选系数默认 4。
+        int candidateK = hybridEnabled ? Math.max(k * candidateFactor, 20) : k;
+        List<VectorStore.ChunkHit> raw = vectorStore.search(queryVector, candidateK);
+
+        if (hybridEnabled && raw.size() > 1) {
+            // 先按余弦阈值过滤：避免「关键词命中但语义完全无关」的片段被抬进结果，
+            // 也保证 topScore 语义不变（仍是最相关片段的余弦值）。
+            List<VectorStore.ChunkHit> acceptable = new ArrayList<>();
+            for (VectorStore.ChunkHit hit : raw) {
+                if (hit.score() >= minScore) {
+                    acceptable.add(hit);
+                }
+            }
+            if (!acceptable.isEmpty()) {
+                raw = HybridRanker.fuse(acceptable, query, k, keywordWeight);
+            } else {
+                raw = raw.size() > k ? new ArrayList<>(raw.subList(0, k)) : raw;
+            }
+        } else if (raw.size() > k) {
+            raw = new ArrayList<>(raw.subList(0, k));
+        }
+
         List<SearchHit> hits = new ArrayList<>(raw.size());
         for (VectorStore.ChunkHit hit : raw) {
             hits.add(new SearchHit(hit.chunkId(), hit.docId(), hit.docCode(), hit.docTitle(),

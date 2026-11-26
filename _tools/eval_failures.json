@@ -1,0 +1,68 @@
+{
+ "metrics": {
+  "total": 52,
+  "recallAtK": 92.3,
+  "recallAt1": 53.8,
+  "mrr": 0.6821,
+  "keywordHitRate": 92.3,
+  "refusalRate": 0.0,
+  "failures": 5
+ },
+ "fails": [
+  {
+   "question": "后端岗位对工程能力有哪些要求？",
+   "expectedDoc": "KB_JD_JAVA",
+   "docHit": false,
+   "keywordHit": true,
+   "topScore": 0.335,
+   "refused": false,
+   "retrievedDocs": [
+    "KB_JD_AI",
+    "EX_SKILL_FRAMEWORK",
+    "KB_TREND",
+    "EX_JD_SOURCE_CATALOG"
+   ]
+  },
+  {
+   "question": "中级后端岗位通常还要求什么？",
+   "expectedDoc": "KB_JD_JAVA",
+   "docHit": false,
+   "keywordHit": false,
+   "topScore": 0.2337,
+   "refused": false,
+   "retrievedDocs": [
+    "EX_SKILL_FRAMEWORK",
+    "KB_JD_AI",
+    "KB_ETHICS",
+    "KB_JD_DATA",
+    "EX_JD_SOURCE_CATALOG"
+   ]
+  },
+  {
+   "question": "AI 安全要防哪些风险？",
+   "expectedDoc": "KB_JD_AI",
+   "docHit": false,
+   "keywordHit": false,
+   "topScore": 0.2043,
+   "refused": false,
+   "retrievedDocs": [
+    "EX_OCCUPATION_SOFTWARE_DEVELOPER",
+    "EX_POLICY_GENAI"
+   ]
+  },
+  {
+   "question": "怎么评估 RAG 的效果？",
+   "expectedDoc": "KB_JD_AI",
+   "docHit": false,
+   "keywordHit": false,
+   "topScore": 0.226,
+   "refused": false,
+   "retrievedDocs": [
+    "KB_ETHICS",
+    "EX_OCCUPATION_SOFTWARE_DEVELOPER",
+    "KB_JD_DATA",
+    "EX_SKILL_FRAMEWORK"
+   ]
+  }
+ ]
+}

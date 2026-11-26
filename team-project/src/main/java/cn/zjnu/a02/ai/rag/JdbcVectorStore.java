@@ -31,8 +31,9 @@ public class JdbcVectorStore implements VectorStore {
     }
 
     @Override
-    public void replaceDoc(long docId, String code, List<TextChunker.Chunk> chunks,
+    public void replaceDoc(long docId, String code, String title, List<TextChunker.Chunk> chunks,
                            List<float[]> vectors, String source, String category) {
+        // 标题在检索时通过 kb_doc_ref 联表取得，片段表无需冗余存储
         db.update("DELETE FROM kb_chunk WHERE doc_id=?", docId);
         for (int i = 0; i < chunks.size(); i++) {
             TextChunker.Chunk chunk = chunks.get(i);

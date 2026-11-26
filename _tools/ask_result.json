@@ -1,0 +1,9 @@
+{
+ "refused": false,
+ "answer": "根据知识库资料：传统的纯编码岗位增速放缓，而具备\"工程能力 + 业务理解 + AI 工具协同\"复合能力的岗位需求上升。容器化部署、CI/CD 流水线、可观测性建设从\"加分项\"变成\"基础项\"，后端岗位普遍要求能独立完成服务部署与故障定位。",
+ "topScore": 0.3228,
+ "coverage": 0.4,
+ "hitCount": 5,
+ "latencyMs": 13,
+ "retriever": "MilvusVectorStore（REST v2 http://127.0.0.1:19531，collection=a02_kb_chunk，dim=256，metric=COSINE）"
+}

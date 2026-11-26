@@ -66,10 +66,19 @@ a02:
       base-url: ${OPENAI_BASE_URL:https://api.deepseek.com/v1}
       api-key: ${DEEPSEEK_API_KEY:}
 
-    # 向量化：local = 内置确定性向量（离线可用）；openai = 云端 embedding
+    # 向量化：local = 内置确定性向量（离线可用）；ollama = 本机 qwen3-embedding（语义向量）；
+    # openai = 云端 embedding（需 base-url/api-key）
     embedding:
       provider: ${EMBEDDING_PROVIDER:local}
       model: ${EMBEDDING_MODEL:text-embedding-v3}
+      # 云端/远端 embedding 的维度；local 固定 256，ollama qwen3-embedding:0.6b 为 1024
+      dimension: ${EMBEDDING_DIMENSION:1024}
+      probe-on-start: ${EMBEDDING_PROBE_ON_START:true}
+      # 本机 Ollama 原生 /api/embed 端点（注意不是 OpenAI 兼容的 /v1）
+      ollama:
+        base-url: ${OLLAMA_EMBED_BASE_URL:http://127.0.0.1:11434}
+        model: ${OLLAMA_EMBED_MODEL:qwen3-embedding:0.6b}
+        timeout-ms: 30000
 
     # NFR-8 限流与费用防护（v2.0 §3.4.2）
     limit:
@@ -100,6 +109,19 @@ a02:
     min-score: 0.12      # 余弦相关度阈值（第一判据）
     min-coverage: 0.3    # 问题实词在片段中的覆盖率阈值（第二判据，防跑题强答）
     auto-ingest: true    # 启动时自动切块 + 向量化
+    # 混合检索：向量召回候选 → 余弦阈值过滤 → 余弦归一化 + 关键词覆盖 加权重排
+    hybrid:
+      enabled: ${RAG_HYBRID:true}
+      candidate-factor: 8    # 候选倍数：k*factor 与 20 取大
+      keyword-weight: 2.0    # 关键词一路的权重（余弦一路固定 1.0）
+    # 向量存储选型：jdbc=关系库内存余弦（默认，零组件）；milvus=Milvus REST v2
+    store: ${RAG_STORE:jdbc}
+    milvus:
+      uri: ${MILVUS_URI:http://127.0.0.1:19530}   # Milvus 服务地址（REST v2 与 gRPC 同端口）
+      token: ${MILVUS_TOKEN:root:Milvus}          # Authorization: Bearer <token>
+      collection: ${MILVUS_COLLECTION:a02_kb_chunk}
+      dimension: 256                              # 与 LocalEmbedding.DIMENSION 保持一致
+      timeout-ms: 3000                            # 启动探测超时；失败自动回退 jdbc
 
   security:
     jwt:

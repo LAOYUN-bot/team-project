@@ -78,7 +78,7 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 | **FR-5.2 / FR-5.3** ≥3 个职场场景模拟训练与评分 | `m5execution/SimulationService` | **情景练习**（远程协作 / AI 辅助办公 / 跨岗位沟通） |
 | **FR-3.1 / FR-6.1** 雷达图 / 学习进度 / 匹配度可视化 | `static/js/charts.js`（纯 SVG 自绘） | **今日**（进度环 + 匹配度）/ **我的能力**（雷达 + 成长曲线 + 热力图） |
 | **FR-7.1 统一模型网关**（v2.0 核心新增） | `ai/gateway`（LlmGateway + ModelRouter + OpenAI 兼容适配器） | **设置** · 模型与成本 |
-| **FR-7.2 自建 RAG**（v2.0 升级为 P0） | `ai/rag`（切块 / TF-IDF 向量 / 检索 / 双判据拒答 / 评测） | **资料问答** |
+| **FR-7.2 自建 RAG**（v2.0 升级为 P0） | `ai/rag`（切块 / 可切换向量化与向量库 / 混合检索 / 双判据拒答 / 评测） | **资料问答** |
 | **NFR-8 成本与限流**（v2.0 重点） | `LlmRateLimiter` + `LlmCallLogService` + 二级缓存 | **设置** · 用量与额度 |
 | **FR-7.4 / FR-7.5** 隐私保护 + AI 伦理 | `platform/privacy` + `ai/privacy` | **设置** · 隐私与数据（导出 / 删除 / 脱敏说明） |
 | **（P2 可选）MCP 扩展** | `mcp-server/server.py` + `mcp/` | **设置** · 高级（工具服务） |
@@ -157,7 +157,7 @@ node tools/charts-test.mjs
 #    105 个 CSS 类都有定义、静态资源齐全、文案无开发用语、路由与视图连通
 node tools/ui-static-check.mjs
 
-# 4) 单元测试：46 项（雷达公式 / 结构化输出契约 / 安全与隐私）
+# 4) 单元测试：61 项（雷达公式 / 结构化输出契约 / 安全与隐私 / Milvus 客户端 / 混合排序 / Ollama 向量）
 mvn -o test-compile
 mvn -o dependency:build-classpath "-Dmdep.includeScope=test" "-Dmdep.outputFile=target/cp-test.txt"
 java -cp "target/classes;target/test-classes;$(Get-Content target/cp-test.txt -Raw)" cn.zjnu.a02.SelfTestRunner
@@ -170,7 +170,7 @@ cmd /c "python mcp-server\server.py < tools\mcp-requests.jsonl > target\mcp-out.
 node tools/mcp-verify.mjs target/mcp-out.jsonl
 ```
 
-实测结果：**46 + 60 + 862 + 6 + 13 = 987 项检查全部通过**，RAG Recall@5 = 100%。
+实测结果：**61 + 60 + 862 + 6 + 13 = 1002 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 92.3%。
 
 可选（**需要能启动无头浏览器的机器**）：真实渲染自检，用 CDP 驱动本机 Edge，
 自动登录 → 逐页导航 → 截图 → 收集 JS 异常与 4xx/5xx：
@@ -208,7 +208,32 @@ $env:MYSQL_USER="root"; $env:MYSQL_PASSWORD="你的密码"
 .\run.ps1 -Profile mysql
 ```
 
-表结构在 `src/main/resources/db/schema.sql`（35 张表），种子数据在 `db/data.sql`。
+表结构在 `src/main/resources/db/schema.sql`（49 张表），种子数据在 `db/data.sql`。
+
+---
+
+## 6.1 可选：切换向量库与向量化（RAG）
+
+三个组件可独立切换，默认全部离线可用（JDBC 存储 + 哈希向量 + 纯余弦）。
+
+```powershell
+# A. 语义向量（Ollama 本机，1024 维）—— 先确保 ollama serve 在跑
+$env:EMBEDDING_PROVIDER="ollama"
+$env:OLLAMA_EMBED_MODEL="qwen3-embedding:0.6b"   # 默认值
+$env:RAG_STORE="jdbc"                             # 先用 JDBC 验证向量切换
+
+# B. Milvus / Zilliz Cloud（REST v2，零 SDK 依赖）
+$env:RAG_STORE="milvus"
+$env:MILVUS_URI="http://127.0.0.1:19530"          # Zilliz 用 https://<instance>.cloud.zilliz.com
+$env:MILVUS_TOKEN="root:Milvus"                   # Zilliz 用 <user>:<password> 或 API Key
+$env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名为 a02_kb_chunk_d1024
+
+.\run.ps1 -SkipBuild
+```
+
+- 启动日志出现 `向量存储：MilvusVectorStore（... dim=1024 ...）` 即接入成功；探测失败会**自动回退 JDBC** 并打 WARN，演示不会挂。
+- 换 embedding 后必须重建集合：`POST /api/kb/ingest`（幂等：先按 doc_id 删旧片段再插入）。
+- 本机无 Docker 时的等价验证：`python _tools/mock_milvus.py`（同协议 mock），详见 `docs/10-Milvus向量库接入.md`。
 
 ---
 
@@ -227,8 +252,8 @@ $env:MYSQL_USER="root"; $env:MYSQL_PASSWORD="你的密码"
 | Vue 3 + Vite + ECharts | **原生 ES6 + 手写 SVG 图表库** | npm 不可达，无法安装任何前端依赖 | 中：图表调用接口不变，可替换为 ECharts |
 | Redis 限流/缓存 | 进程内**令牌桶 + 二级缓存** | 本机无 Redis | 低：`LlmRateLimiter` 接口不变，换 Redis 令牌桶即可 |
 | Spring Security + jjwt | 自实现 HS256 JWT + BCrypt | 本地仓库无 security-web/jjwt | 低：令牌格式为标准 JWT |
-| Milvus / Redis Stack 向量库 | **`JdbcVectorStore`**（向量存 `kb_chunk.embedding_json`，内存余弦） | 无 Docker；知识库仅数十片段 | 零：业务只依赖 `VectorStore` 接口，加实现类即可 |
-| 云端 embedding（bge-m3） | **本地确定性 hashing 向量**（离线可用） | 无外网、无 GPU | 低：`a02.ai.embedding.provider=openai` 即切云端 |
+| Milvus / Zilliz 向量库 | **`MilvusVectorStore`**（REST v2，零 SDK）＋ `JdbcVectorStore` 兜底 | 本机无 Docker、HTTPS 被拦，用 `_tools/mock_milvus.py` 同协议验证 | 低：`RAG_STORE=milvus` + `MILVUS_URI` / `MILVUS_TOKEN` 即切，探测失败自动回退 |
+| 云端 embedding（bge-m3） | **Ollama qwen3-embedding:0.6b**（1024 维、CPU 可跑）＋ 本地哈希向量兜底 | 无外网、无 GPU | 低：`EMBEDDING_PROVIDER=ollama` 即切；维度变化时集合名自动带 `_d<dim>` 后缀 |
 | DeepSeek / Ollama | **统一网关已实现**，默认 `provider=mock` 离线跑 | 无 API Key | 零：配 `DEEPSEEK_API_KEY` 并置 `provider=openai` 即切换 |
 | MCP Python SDK | 纯标准库实现的 MCP Server（**v2.0 已降为 P2 可选**） | 无外网无法 pip install | 零：协议实现完整 |
 
@@ -249,7 +274,7 @@ $env:MYSQL_USER="root"; $env:MYSQL_PASSWORD="你的密码"
 | **技术架构与 AI 伦理设计说明**（v2.0 §5.6） | 架构与伦理 | `docs/04-架构与伦理设计.md` | ✅ |
 | **原型演示视频**（3–5 分钟，含 AI 功能实拍） | 分镜脚本 + 逐镜操作 | `docs/07-演示视频脚本.md` | ✅ 脚本就绪，**待录制** |
 | **项目源代码**（README 指引可复现 + AI 使用说明） | 本仓库 | `README.md` `run.ps1` | ✅ |
-| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（994 项检查 + RAG 评测） | ✅ |
+| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（1002 项检查 + RAG 评测） | ✅ |
 | **用户测试反馈与迭代记录** | 测试与迭代 | `docs/05-测试与迭代记录.md` | ⚠ 用户测试待实机执行 |
 | **个人总结**（每人 1 份） | 模板 + 示例 | `docs/个人总结/` | ⏳ 待各成员填写 |
 | **5 份实验报告**（含 AI 使用记录） | 5 份带本项目代码的模板 | `docs/实验报告/` | ⏳ 待各成员补截图与反思 |
@@ -307,11 +332,11 @@ team-project/
 │  ├─ db/schema.sql(49 表)  db/data.sql(知识图谱种子)
 │  ├─ mapper/*.xml              ← MyBatis SQL 映射（UserMapper / UserProfileMapper / LearningTaskMapper）
 │  ├─ prompts/*.txt             ← 9 个版本化提示词（含 rag.txt，AI 的行为代码）
-│  ├─ kb/*.md                   ← RAG 语料（6 份，公开资料改写）
+│  ├─ kb/*.md + kb/external/*.md ← RAG 语料（6 份内置 + 4 份外部公开资料，含 O*NET / 生成式AI办法）
 │  └─ static/                   ← 前端（无需构建，唯一入口 index.html）
 │     ├─ index.html  css/app.css
 │     └─ js/{api.js, charts.js, app.js}
-├─ src/test/java/               ← 46 个单元测试 + 离线执行器 SelfTestRunner
+├─ src/test/java/               ← 61 个单元测试 + 离线执行器 SelfTestRunner
 ├─ mcp-server/                  ← 自建 MCP Server（P2 可选，Python stdio + HTTP）
 ├─ tools/                       ← 零依赖自检脚本（接口 60 项 / 图表 862 断言 / 前端静态 6 项 / MCP 13 项 / RAG 评测）
 │  └─ ui-render-check.mjs       ← 需真实浏览器，CDP 逐页截图 + 抓 JS 异常（本机沙箱不可用）
@@ -334,8 +359,8 @@ team-project/
 1. **未接入真实大模型**：`OpenAiCompatibleGateway` 已实现完整的调用、超时、429 限流识别、
    异常分类与降级逻辑，但开发机无网络与 API Key，默认 `provider=mock`。
    配 `DEEPSEEK_API_KEY` 并把 `a02.ai.provider` 改为 `openai` 即可切换（改配置不改代码）。
-2. **向量化默认是本地 hashing 向量**（离线可用，捕捉字面相似度）：可切云端 embedding；
-   RAG 评测已给出 Recall@5=100%、Recall@1=63.5%、MRR=0.783 的量化结果。
+2. **向量化默认是本地 hashing 向量**（离线可用，捕捉字面相似度），可切 Ollama qwen3-embedding（1024 维、语义）；
+   RAG 评测：初始配置 Recall@5=100%、Recall@1=63.5%、MRR=0.783；语义向量 + 混合检索后 Recall@5=100%、Recall@1=92.3%、MRR=0.951。
 3. **前端为手写 SVG 图表**，非 ECharts；已覆盖雷达/进度环/成长曲线/热力图四类图表。
 4. **限流与缓存为进程内实现**，多实例部署需替换为 Redis 令牌桶。
 5. **未做正式压测**：`llm_call_log` 已记录每次调用耗时，可作压测基线；文档不宣称达标。

@@ -1,0 +1,8 @@
+# 本地临时产物（不进入仓库）
+_rec_test.mp4
+debug.log
+_plan_dump.txt
+_dump_docx.py
+_tools/*.log
+_tools/*.txt
+zilliz-cloud-*.txt

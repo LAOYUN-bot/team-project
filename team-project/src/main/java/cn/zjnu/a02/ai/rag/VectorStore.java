@@ -20,8 +20,8 @@ public interface VectorStore {
                     String content, String source, String category, double score) {
     }
 
-    /** 重建某份文档的全部片段（幂等：先删后插）。 */
-    void replaceDoc(long docId, String code, List<TextChunker.Chunk> chunks,
+    /** 重建某份文档的全部片段（幂等：先删后插）。title 用于检索结果回显与引用。 */
+    void replaceDoc(long docId, String code, String title, List<TextChunker.Chunk> chunks,
                     List<float[]> vectors, String source, String category);
 
     /** 按余弦相似度返回 Top-K 片段，按分数降序。 */

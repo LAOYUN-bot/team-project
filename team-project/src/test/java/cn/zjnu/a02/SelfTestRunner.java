@@ -1,9 +1,12 @@
 package cn.zjnu.a02;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +35,9 @@ public final class SelfTestRunner {
     private static final List<String> TEST_CLASSES = List.of(
             "cn.zjnu.a02.m3decision.RadarCalculatorTest",
             "cn.zjnu.a02.ai.StructuredOutputContractTest",
+            "cn.zjnu.a02.ai.rag.MilvusVectorStoreTest",
+            "cn.zjnu.a02.ai.rag.OllamaEmbeddingTest",
+            "cn.zjnu.a02.ai.rag.HybridRankerTest",
             "cn.zjnu.a02.platform.SecurityAndPrivacyTest");
 
     public static void main(String[] args) throws Exception {
@@ -45,18 +51,19 @@ public final class SelfTestRunner {
             Class<?> testClass = Class.forName(className);
             System.out.println("\n▸ " + testClass.getSimpleName());
 
-            // 测试类为包级可见（与 JUnit 惯例一致），需开放访问
-            java.lang.reflect.Constructor<?> constructor = testClass.getDeclaredConstructor();
-            constructor.setAccessible(true);
-            Object instance = constructor.newInstance();
             for (Method method : testClass.getDeclaredMethods()) {
                 if (method.getAnnotation(Test.class) == null) {
                     continue;
                 }
+                // 与 JUnit 语义一致：每个测试方法使用独立实例，并执行 @BeforeEach / @AfterEach
+                java.lang.reflect.Constructor<?> constructor = testClass.getDeclaredConstructor();
+                constructor.setAccessible(true);
+                Object instance = constructor.newInstance();
                 method.setAccessible(true);
                 String label = displayNameOf(method);
                 long start = System.nanoTime();
                 try {
+                    invokeLifecycle(instance, testClass, BeforeEach.class);
                     method.invoke(instance);
                     passed++;
                     System.out.printf("  ✓ %-52s %5.1f ms%n", label, (System.nanoTime() - start) / 1e6);
@@ -65,6 +72,12 @@ public final class SelfTestRunner {
                     failed.add(testClass.getSimpleName() + " · " + label
                             + "\n      " + cause.getClass().getSimpleName() + ": " + cause.getMessage());
                     System.out.printf("  ✗ %-52s %s%n", label, cause.getClass().getSimpleName());
+                } finally {
+                    try {
+                        invokeLifecycle(instance, testClass, AfterEach.class);
+                    } catch (Exception ignored) {
+                        // 清理失败不应掩盖测试结论
+                    }
                 }
             }
         }
@@ -77,6 +90,17 @@ public final class SelfTestRunner {
             System.exit(1);
         }
         System.out.println("✅ 雷达公式 / 结构化输出契约 / 安全与隐私 —— 全部断言通过。");
+    }
+
+    /** 依次执行标注了指定注解的生命周期方法。 */
+    private static void invokeLifecycle(Object instance, Class<?> testClass,
+                                        Class<? extends Annotation> annotation) throws Exception {
+        for (Method m : testClass.getDeclaredMethods()) {
+            if (m.getAnnotation(annotation) != null) {
+                m.setAccessible(true);
+                m.invoke(instance);
+            }
+        }
     }
 
     private static String displayNameOf(Method method) {
