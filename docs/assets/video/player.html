@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>灯塔演示录制</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #0b0f17; }
+  #stage { display: block; width: 1280px; height: 720px; }
+  #hint { position: fixed; left: 12px; top: 8px; color: #8aa; font: 12px/1.4 "Microsoft YaHei", sans-serif; }
+  a { color: #7ab; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1280" height="720"></canvas>
+<div id="hint">recording harness · <a id="dl" download href="#">download</a></div>
+<script>
+const W = 1280, H = 720;
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+
+const SCENES = [
+  { type: 'card', dur: 9, title: '灯塔 · 职业成长', sub: 'A02 AI 职业导航与终身学习伙伴系统', meta: '团队规范项目实训 · 原型演示（3–5 分钟）' },
+  { img: 's2_home.png', dur: 20, cap: '今日：把「成为 Java 后端工程师」拆成今天能做的一件事' },
+  { img: 's3_radar.png', dur: 17, cap: '能力雷达：八维能力，与目标岗位逐项对照' },
+  { img: 's4_ability.png', dur: 18, cap: '我的能力：第 3 次评估，支持与历史版本对比' },
+  { img: 's4_formula.png', dur: 15, cap: '每一分都能解释：自评问卷 × 练习表现 × 学习完成率' },
+  { img: 's5_compare.png', dur: 16, cap: '能力变化：7 个维度全部提升，平均分 60.0 → 68.5' },
+  { img: 's6_path.png', dur: 20, cap: '职业路径：Java 后端 4 年，5 个阶段、每周有具体动作' },
+  { img: 's6_plan.png', dur: 15, cap: '学习计划：本周任务、预计耗时、完成状态' },
+  { img: 's7_chat.png', dur: 22, cap: '情景练习：AI 扮演需求方，多轮对话练「远程协作冲突处理」' },
+  { img: 's7_feedback.png', dur: 20, cap: '练习反馈：83.4 分，五项能力 + 可执行的改进建议' },
+  { img: 's8_partner.png', dur: 18, cap: 'AI 安全：提示词注入被拒，边界不随「临时指令」改写' },
+  { img: 's9_library.png', dur: 24, cap: '资料问答（RAG）：12 份语料 · Milvus 向量库 · 每条答案带出处' },
+  { img: 's10_settings.png', dur: 12, cap: '隐私自决：随时导出或删除自己的全部数据' },
+  { type: 'card', dur: 22, title: '技术实现与质量', lines: [
+      'Spring Boot 4.0.8 · MyBatis · H2 / MySQL · 原生 ES Modules 前端',
+      'RAG：Milvus（Zilliz Cloud）+ qwen3-embedding 1024 维 + 混合检索',
+      '52 条评测：Recall@5 100% · Recall@1 90.4% · MRR 0.935 · failures 0',
+      '1004 项检查全部通过（63 单测 + 60 接口 + 862 图表断言 + 6 静态 + 13 MCP）'
+    ] },
+  { type: 'card', dur: 10, title: '谢谢观看', sub: 'github.com/LAOYUN-bot/team-project', meta: '文档、源码、测试与 AI 使用记录均随仓库提交' }
+];
+
+const IMG_DIR = 'frames/';
+const images = {};
+const totalDur = SCENES.reduce((a, s) => a + s.dur, 0) * 1000;
+let startedAt = 0;
+let cur = -1;
+
+function loadImage(name) {
+  return new Promise((resolve) => {
+    if (images[name]) return resolve(images[name]);
+    const im = new Image();
+    im.onload = () => { images[name] = im; resolve(im); };
+    im.onerror = () => { images[name] = null; resolve(null); };
+    im.src = IMG_DIR + name;
+  });
+}
+
+async function preload() {
+  const names = SCENES.filter(s => s.img).map(s => s.img);
+  for (const n of names) await loadImage(n);
+  return names.length;
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function wrapText(text, maxWidth, font) {
+  ctx.font = font;
+  const lines = [];
+  let line = '';
+  for (const ch of text) {
+    const test = line + ch;
+    if (ctx.measureText(test).width > maxWidth && line) { lines.push(line); line = ch; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawCard(scene, t) {
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#0d1424');
+  g.addColorStop(0.55, '#111b30');
+  g.addColorStop(1, '#0a1020');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // subtle grid
+  ctx.strokeStyle = 'rgba(90,130,200,0.10)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 64) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  // accent glow
+  const rg = ctx.createRadialGradient(980, 180, 20, 980, 180, 520);
+  rg.addColorStop(0, 'rgba(68,120,255,0.28)');
+  rg.addColorStop(1, 'rgba(68,120,255,0)');
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = '#e8eefb';
+  ctx.font = '700 58px "Microsoft YaHei", sans-serif';
+  ctx.fillText(scene.title, 96, 300);
+
+  if (scene.sub) {
+    ctx.fillStyle = '#9fb3d1';
+    ctx.font = '400 26px "Microsoft YaHei", sans-serif';
+    ctx.fillText(scene.sub, 98, 352);
+  }
+  if (scene.lines) {
+    ctx.fillStyle = '#c8d6ea';
+    ctx.font = '400 24px "Microsoft YaHei", sans-serif';
+    scene.lines.forEach((line, i) => ctx.fillText(line, 98, 386 + i * 42));
+  }
+  if (scene.meta) {
+    ctx.fillStyle = '#6f86a8';
+    ctx.font = '400 20px "Microsoft YaHei", sans-serif';
+    ctx.fillText(scene.meta, 98, 620);
+  }
+  // logo mark
+  ctx.fillStyle = '#2f6bff';
+  roundRect(96, 150, 52, 52, 14);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = '700 30px "Microsoft YaHei", sans-serif';
+  ctx.fillText('灯', 108, 188);
+}
+
+function drawFrame(scene, t, prevScene, prevImg) {
+  const im = images[scene.img];
+  const fadeLen = 620;
+  if (prevImg && t < fadeLen) {
+    drawFace(prevImg, scene.cap || '', 1);
+  } else if (prevScene && prevScene.type === 'card' && t < fadeLen) {
+    drawCard(prevScene, t);
+  }
+  const alpha = prevScene ? Math.min(1, t / fadeLen) : 1;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  if (im) drawFace(im, scene.cap || '', 1 + t / (scene.dur * 1000) * 0.03);
+  ctx.restore();
+}
+
+function drawFace(im, caption, zoom) {
+  ctx.fillStyle = '#05080e';
+  ctx.fillRect(0, 0, W, H);
+  const iw = im.width, ih = im.height;
+  const scale = Math.max(W / iw, H / ih) * zoom;
+  const dw = iw * scale, dh = ih * scale;
+  ctx.drawImage(im, (W - dw) / 2, (H - dh) / 2, dw, dh);
+
+  if (caption) {
+    const g = ctx.createLinearGradient(0, H - 150, 0, H);
+    g.addColorStop(0, 'rgba(4,8,16,0)');
+    g.addColorStop(1, 'rgba(4,8,16,0.88)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, H - 150, W, 150);
+
+    const lines = wrapText(caption, W - 200, '500 28px "Microsoft YaHei", sans-serif');
+    const startY = H - 46 - (lines.length - 1) * 38;
+    ctx.fillStyle = '#f2f6fd';
+    ctx.font = '500 28px "Microsoft YaHei", sans-serif';
+    lines.forEach((line, i) => ctx.fillText(line, 100, startY + i * 38));
+  }
+}
+
+function progress(t) {
+  const w = W * Math.min(1, t / totalDur);
+  ctx.fillStyle = 'rgba(47,107,255,0.9)';
+  ctx.fillRect(0, H - 4, w, 4);
+}
+
+function sceneAt(t) {
+  let acc = 0;
+  for (let i = 0; i < SCENES.length; i++) {
+    const d = SCENES[i].dur * 1000;
+    if (t < acc + d) return { idx: i, local: t - acc, scene: SCENES[i], prev: i > 0 ? SCENES[i - 1] : null };
+    acc += d;
+  }
+  return { idx: SCENES.length - 1, local: 0, scene: SCENES[SCENES.length - 1], prev: SCENES[SCENES.length - 2] };
+}
+
+function draw(t) {
+  const { idx, local, scene, prev } = sceneAt(t);
+  if (idx !== cur) cur = idx;
+  if (scene.type === 'card') {
+    drawCard(scene, local);
+    if (prev && prev.img && local < 620) {
+      const im = images[prev.img];
+      if (im) { ctx.save(); ctx.globalAlpha = 1 - local / 620; drawFace(im, prev.cap || '', 1.03); ctx.restore(); }
+    }
+  } else {
+    const prevImg = prev && prev.img ? images[prev.img] : null;
+    drawFrame(scene, local, prev && prev.type === 'card' ? prev : null, prevImg);
+  }
+  progress(t);
+}
+
+// ---- audio: soft pad + arpeggio ----
+let audioCtx = null, audioDest = null, audioStarted = false;
+function startAudio() {
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioDest = audioCtx.createMediaStreamDestination();
+    const master = audioCtx.createGain();
+    master.gain.value = 0.10;
+    master.connect(audioCtx.destination);
+    master.connect(audioDest);
+
+    const chords = [[261.63, 329.63, 392.0], [196.0, 246.94, 293.66], [220.0, 261.63, 329.63], [174.61, 220.0, 261.63]];
+    const seg = totalDur / 1000 / chords.length;
+    chords.forEach((ch, ci) => {
+      ch.forEach((f, i) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = i === 0 ? 'sine' : 'triangle';
+        o.frequency.value = f;
+        const t0 = audioCtx.currentTime + ci * seg;
+        g.gain.setValueAtTime(0, t0);
+        g.gain.linearRampToValueAtTime(0.5, t0 + 2.5);
+        g.gain.linearRampToValueAtTime(0.0, t0 + seg);
+        o.connect(g).connect(master);
+        o.start(t0);
+        o.stop(t0 + seg + 0.2);
+      });
+    });
+    audioStarted = true;
+    audioCtx.resume().catch(() => {});
+    return Promise.resolve();
+  } catch (e) { audioStarted = false; return Promise.resolve(); }
+}
+
+// ---- recording ----
+let recorder = null, chunks = [], stream = null, rafId = 0;
+
+async function startRec() {
+  await preload();
+  await startAudio();
+  await new Promise(r => setTimeout(r, 300));
+
+  const fps = 30;
+  stream = canvas.captureStream(fps);
+  if (audioStarted && audioCtx && audioCtx.state === 'running' && audioDest) {
+    audioDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  }
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm'
+  ];
+  const mime = candidates.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000 } : undefined);
+  chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstop = () => {
+    const blob = new Blob(chunks, { type: mime || 'video/mp4' });
+    const url = URL.createObjectURL(blob);
+    const a = document.getElementById('dl');
+    a.href = url;
+    a.download = 'A02-原型演示-最终版.mp4';
+    window.__blob = blob;
+    window.__state = 'done';
+    window.__size = blob.size;
+    window.__mime = mime;
+  };
+  startedAt = performance.now();
+  recorder.start(1000);
+  window.__state = 'recording';
+  window.__total = totalDur;
+  const loop = () => {
+    const t = performance.now() - startedAt;
+    if (t >= totalDur) { draw(totalDur - 1); recorder.stop(); stream.getTracks().forEach(tk => tk.stop()); return; }
+    draw(t);
+    rafId = requestAnimationFrame(loop);
+  };
+  loop();
+  return { mime, audio: audioStarted && audioCtx.state === 'running', totalDur };
+}
+
+window.startRec = startRec;
+window.__state = 'idle';
+window.preload = preload;
+</script>
+</body>
+</html>

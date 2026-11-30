@@ -11,3 +11,10 @@ _tools/s.json
 _tools/ask_body.json
 _tools/ask_resp.json
 zilliz-cloud-*.txt
+
+# 视频合成中间产物（可由 _tools/build_scenes.py 与 ffmpeg 重新生成）
+docs/assets/video/render/
+docs/assets/video/view/
+_tools/ffmpeg-npm/
+_tools/npm-cache/
+_tools/*.zip
