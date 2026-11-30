@@ -185,7 +185,7 @@ Started A02Application in 4.3 seconds
 
 ---
 
-## 六、运行单元测试（46 项）
+## 六、运行单元测试（63 项）
 
 ### 方式 A：用 IDEA 的测试运行器（有绿/红条，推荐）
 
@@ -200,14 +200,14 @@ Started A02Application in 4.3 seconds
 > 而本机离线仓库缺少 `surefire-junit-platform` provider，会失败。
 > IDEA 自己的测试运行器用的是 `junit-platform-launcher`（**已经给你装好了**），可以直接跑。
 
-### 方式 B：运行离线执行器（一次跑全部 46 项）
+### 方式 B：运行离线执行器（一次跑全部 63 项）
 
 1. 打开 `src/test/java/cn/zjnu/a02/SelfTestRunner.java`。
 2. 点 `public static void main` 左侧的 **▶ Run 'SelfTestRunner.main()'**。
 3. 预期输出：
 
 ```
-通过 46 项，失败 0 项
+通过 63 项，失败 0 项
 ✅ 雷达公式 / 结构化输出契约 / 安全与隐私 —— 全部断言通过。
 ```
 
