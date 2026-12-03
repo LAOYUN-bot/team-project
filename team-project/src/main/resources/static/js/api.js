@@ -216,6 +216,11 @@ const Api = (() => {
     privacy: () => get('/api/platform/privacy'),
     overview: () => get('/api/platform/overview'),
 
+    // 管理员：用户管理
+    adminUsers: (keyword) => get('/api/admin/users' + (keyword ? `?keyword=${encodeURIComponent(keyword)}` : '')),
+    adminSetRole: (id, role) => patch(`/api/admin/users/${id}/role`, { role }),
+    adminResetPassword: (id, password) => post(`/api/admin/users/${id}/reset-password`, { password }),
+
     // 流式
     generatePathStream: (b, handler) => stream('/api/career/path/generate', b, handler),
     agentChatStream: (b, handler) => stream('/api/agent/chat', b, handler),

@@ -31,6 +31,15 @@ spring:
     virtual:
       enabled: false
 
+  # 静态资源不做长缓存：浏览器每次请求都会带 ETag 校验（未变更返回 304），
+  # 避免改完前端后还要手动强刷才能看到新界面。
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-cache: true
+          must-revalidate: true
+
 # MyBatis（课程实验一：Entity / Mapper / Service / Controller 分层）
 # 实体 CRUD 走 MyBatis Mapper；跨表聚合与分析型查询仍走 JdbcTemplate（见 README §7）
 mybatis:

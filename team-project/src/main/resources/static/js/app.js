@@ -375,7 +375,11 @@
 
   /* ---------------------------------------------------------------- 外壳 */
   function renderShell() {
-    const navHtml = NAV.map((item) => {
+    // 管理员端只保留「设置」（模型接入 + 用户管理）；普通用户导航保持不变。
+    const navItems = state.me?.role === 'ADMIN'
+      ? NAV.filter((item) => item.key === 'settings')
+      : NAV;
+    const navHtml = navItems.map((item) => {
       if (item.group) return `<div class="nav-group">${esc(item.group)}</div>`;
       const active = state.route === item.key ? 'active' : '';
       return `<button class="nav-item ${active}" data-route="${item.key}">
@@ -1485,9 +1489,9 @@
     const aiModels = ai.models || {};
 
     $('#page').innerHTML = `
-      ${pageHead('设置', '你的资料、偏好与数据。')}
+      ${pageHead('设置', state.me?.role === 'ADMIN' ? '模型接入与用户管理。' : '你的资料、偏好与数据。')}
       <div class="grid bento">
-        <div class="span-4 card">
+        <div class="span-4 card" id="card-profile">
           <div class="card-title">我的资料</div>
           <div class="card-sub" style="margin-bottom:16px">这些信息用于给出更贴合你的建议</div>
           <div class="form-grid">
@@ -1526,7 +1530,7 @@
           <div class="btn-row"><button class="primary" id="btn-save-profile">保存</button></div>
         </div>
 
-        <div class="span-2 card">
+        <div class="span-2 card" id="card-account">
           <div class="card-title">账户</div>
           <div class="kv"><span class="k">用户名</span><span class="v">${esc(state.me?.username || '')}</span></div>
           <div class="kv"><span class="k">昵称</span><span class="v">${esc(state.me?.nickname || state.me?.username || '')}</span></div>
@@ -1535,7 +1539,7 @@
           </div>
         </div>
 
-        <div class="span-2 card">
+        <div class="span-2 card" id="card-data">
           <div class="card-title">我的数据</div>
           <div class="card-sub" style="margin-bottom:14px">数据属于你，随时可以带走或删除</div>
           <div class="btn-row" style="flex-direction:column;align-items:stretch">
@@ -1544,7 +1548,7 @@
           </div>
         </div>
 
-        <div class="span-2 card">
+        <div class="span-2 card" id="card-usage">
           <div class="card-title">使用情况</div>
           <div class="card-sub" style="margin-bottom:12px">智能助手的调用情况</div>
           <div class="kv"><span class="k">近 7 天</span><span class="v">${ov.calls ?? 0} 次</span></div>
@@ -1597,9 +1601,20 @@
             ${ai.apiKeyConfigured ? '<button class="btn ghost" id="btn-ai-clear">清除 Key</button>' : ''}
           </div>
           <div id="ai-test-result" style="margin-top:10px"></div>
+        </div>
+
+        <div class="span-4 card">
+          <div class="card-title">用户管理</div>
+          <div class="card-sub" style="margin-bottom:12px">查看所有账号，调整角色或重置密码；改完即时生效</div>
+          <div class="btn-row" style="margin-bottom:10px">
+            <input id="user-search" placeholder="搜索用户名 / 昵称" style="flex:1;min-width:180px" />
+            <button class="btn" id="btn-user-search">搜索</button>
+            <button class="btn ghost" id="btn-logout-admin">退出登录</button>
+          </div>
+          <div id="user-list" class="hint">加载中…</div>
         </div>` : ''}
 
-        <div class="span-2 card">
+        <div class="span-2 card" id="card-about">
           <div class="card-title">关于 AI 建议</div>
           <div style="margin-top:10px;font-size:13px;color:var(--text-soft);line-height:1.85">
             页面中标注「AI 生成」的内容由智能助手整理，可能存在偏差，重要决定请自行核实。
@@ -1637,6 +1652,15 @@
       }
       await route('settings');
     }, '已保存'));
+
+    // 管理员端精简：只保留「智能模型设置」与「用户管理」，普通用户界面不动。
+    // 放在事件绑定之后移除，保证上面的 wire 逻辑仍能正常执行。
+    if (state.me?.role === 'ADMIN') {
+      ['card-profile', 'card-account', 'card-data', 'card-usage', 'card-about'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.remove();
+      });
+    }
 
     if (state.me?.role === 'ADMIN') {
       const collectAi = () => {
@@ -1683,9 +1707,88 @@
           }, '已清除');
         });
       }
+
+      const userList = $('#user-list');
+      const wireUserActions = () => {
+        $$('[data-role]').forEach((el) => el.addEventListener('click', () => {
+          const next = el.dataset.current === 'ADMIN' ? 'USER' : 'ADMIN';
+          if (!confirm(`确定把该用户设为${next === 'ADMIN' ? '管理员' : '普通用户'}吗？`)) return;
+          guard(async () => {
+            await api.adminSetRole(Number(el.dataset.role), next);
+            await renderUsers($('#user-search').value.trim());
+          }, '角色已更新');
+        }));
+        $$('[data-reset]').forEach((el) => el.addEventListener('click', () => {
+          const pwd = prompt('输入新密码（8-64 位，不含空格）');
+          if (!pwd) return;
+          guard(async () => {
+            await api.adminResetPassword(Number(el.dataset.reset), pwd.trim());
+          }, '密码已重置');
+        }));
+      };
+      const renderUsers = async (keyword) => {
+        if (!userList) return;
+        userList.innerHTML = loadingBlock('正在读取用户…');
+        try {
+          const data = await api.adminUsers(keyword || '');
+          const items = (data && data.items) || [];
+          if (!items.length) {
+            userList.innerHTML = '<div class="callout muted">没有匹配的用户</div>';
+            return;
+          }
+          userList.innerHTML = `
+            <div class="hint" style="margin-bottom:6px">共 ${data.total || items.length} 个账号（最多显示 50 条）</div>
+            <div style="overflow:auto">
+            <table>
+              <thead><tr>
+                <th>ID</th><th>用户名</th><th>昵称</th><th>角色</th>
+                <th>专业</th><th>目标岗位</th><th>测评</th><th>操作</th>
+              </tr></thead>
+              <tbody>
+                ${items.map((u) => `<tr>
+                  <td>${u.id}</td>
+                  <td>${esc(u.username || '')}</td>
+                  <td>${esc(u.nickname || '—')}</td>
+                  <td>${u.role === 'ADMIN' ? '管理员' : '普通用户'}</td>
+                  <td>${esc(u.major || '—')}</td>
+                  <td>${esc(u.targetJobName || '—')}</td>
+                  <td>${u.assessmentCount ?? 0}</td>
+                  <td style="white-space:nowrap">
+                    <button class="btn ghost sm" data-role="${u.id}" data-current="${esc(u.role || 'USER')}">
+                      ${u.role === 'ADMIN' ? '降为普通用户' : '设为管理员'}
+                    </button>
+                    <button class="btn ghost sm" data-reset="${u.id}">重置密码</button>
+                  </td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>`;
+          wireUserActions();
+        } catch (e) {
+          userList.innerHTML = `<div class="callout warn">${esc(friendlyMessage(e))}</div>`;
+        }
+      };
+      const adminLogout = $('#btn-logout-admin');
+      if (adminLogout) {
+        adminLogout.addEventListener('click', async () => {
+          await guard(() => api.logout());
+          state.me = null;
+          state.practice = null;
+          state.partnerSessionId = null;
+          state.partnerMessages = [];
+          renderAuth();
+        });
+      }
+      const searchBtn = $('#btn-user-search');
+      if (searchBtn) searchBtn.addEventListener('click', () => renderUsers($('#user-search').value.trim()));
+      const searchInput = $('#user-search');
+      if (searchInput) searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') renderUsers(searchInput.value.trim());
+      });
+      renderUsers('');
     }
 
-    $('#btn-logout').addEventListener('click', async () => {
+    const logoutBtn = $('#btn-logout');
+    if (logoutBtn) logoutBtn.addEventListener('click', async () => {
       await guard(() => api.logout());
       state.me = null;
       state.practice = null;
@@ -1694,7 +1797,8 @@
       renderAuth();
     });
 
-    $('#btn-export').addEventListener('click', () => guard(async () => {
+    const exportBtn = $('#btn-export');
+    if (exportBtn) exportBtn.addEventListener('click', () => guard(async () => {
       const data = await api.exportData();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
@@ -1705,7 +1809,8 @@
       ok('已导出');
     }));
 
-    $('#btn-erase').addEventListener('click', () => {
+    const eraseBtn = $('#btn-erase');
+    if (eraseBtn) eraseBtn.addEventListener('click', () => {
       if (!confirm('确定删除全部数据吗？此操作不可撤销。')) return;
       guard(async () => {
         await api.eraseData();
@@ -1888,7 +1993,11 @@
       clearInterval(pathPollInterval);
       pathPollInterval = null;
     }
-    const target = ROUTES[key] ? key : 'home';
+    let target = ROUTES[key] ? key : 'home';
+    // 管理员账号不提供学习类页面，误入时直接回到设置。
+    if (state.me?.role === 'ADMIN' && !['settings', 'onboarding', 'assessment'].includes(target)) {
+      target = 'settings';
+    }
     state.route = target;
     renderShell();
     $('#page').innerHTML = loadingBlock();
@@ -1932,7 +2041,7 @@
     await api.timerEnd().catch(() => null);
     if (!state.me.basicProfileComplete) { await route('onboarding'); return; }
     if (!state.me.assessmentComplete) { await route('assessment'); return; }
-    await route('home');
+    await route(state.me.role === 'ADMIN' ? 'settings' : 'home');
   }
 
   boot();
