@@ -90,9 +90,9 @@ class StructuredOutputContractTest {
     }
 
     @Test
-    @DisplayName("校验：区间越界被发现（horizonYears 必须落在 3–5）")
+    @DisplayName("校验：区间越界被发现（horizonYears 必须落在 1–10）")
     void detectsOutOfRangeValue() {
-        String error = SchemaValidator.validate(Map.of("horizonYears", 9, "stages", List.of("x")),
+        String error = SchemaValidator.validate(Map.of("horizonYears", 11, "stages", List.of("x")),
                 SceneContracts.requiredKeys("path"), SceneContracts.nonEmptyListKeys("path"),
                 SceneContracts.ranges("path"));
         assertNotNull(error);

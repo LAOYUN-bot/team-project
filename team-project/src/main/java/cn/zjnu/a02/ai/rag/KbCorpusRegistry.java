@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -72,14 +73,20 @@ public class KbCorpusRegistry {
                     continue;
                 }
                 String title = firstHeading(text, code);
-                String source = resource.getDescription().contains("/external/")
-                        ? "外部公开资料（" + filename + "，来源与许可见文首）"
-                        : "内置语料（" + filename + "）";
-                db.insert("INSERT INTO kb_doc_ref(code, title, source, category, chunk_count, updated_at)"
-                                + " VALUES (?,?,?,?,0,CURRENT_TIMESTAMP)",
-                        code, title, source, category(code));
+                Meta meta = parseMeta(text);
+                String source = meta.sourceTitle() != null
+                        ? "外部公开资料（" + meta.sourceTitle() + "，文件 " + filename + "）"
+                        : resource.getDescription().contains("/external/")
+                                ? "外部公开资料（" + filename + "，来源与许可见文首）"
+                                : "内置语料（" + filename + "）";
+                db.insert("INSERT INTO kb_doc_ref(code, title, source, category, job_code, skill_codes,"
+                                + " source_url, author, retrieved_at, license, chunk_count, updated_at)"
+                                + " VALUES (?,?,?,?,?,?,?,?,?,?,0,CURRENT_TIMESTAMP)",
+                        code, title, source, category(code),
+                        meta.jobCode(), meta.skillCodes(), meta.sourceUrl(),
+                        meta.author(), meta.retrievedAt(), meta.license());
                 added++;
-                log.info("语料登记：{}（{}）", code, title);
+                log.info("语料登记：{}（{}，岗位 {}）", code, title, meta.jobCode());
             }
         }
         return added;
@@ -99,16 +106,90 @@ public class KbCorpusRegistry {
     }
 
     private static String firstHeading(String text, String fallback) {
+        boolean inMeta = false;
+        boolean metaDone = false;
         for (String line : text.split("\n")) {
             String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (trimmed.equals("---")) {
+                if (!metaDone && !inMeta) {
+                    inMeta = true;
+                } else if (inMeta) {
+                    inMeta = false;
+                    metaDone = true;
+                }
+                continue;
+            }
+            if (inMeta) {
+                continue;
+            }
             if (trimmed.startsWith("# ")) {
                 return trimmed.substring(2).trim();
             }
-            if (!trimmed.isEmpty()) {
-                break;
-            }
+            break;
         }
         return fallback;
+    }
+
+    /** 解析 Markdown 文首的 YAML front matter；没有或格式不完整时返回空元数据。 */
+    private static Meta parseMeta(String text) {
+        Map<String, String> values = new LinkedHashMap<>();
+        String[] lines = text.split("\n");
+        boolean inMeta = false;
+        boolean closed = false;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            if (trimmed.equals("---")) {
+                if (!inMeta) {
+                    inMeta = true;
+                } else {
+                    closed = true;
+                    break;
+                }
+                continue;
+            }
+            if (!inMeta) {
+                break;
+            }
+            int colon = trimmed.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String key = trimmed.substring(0, colon).trim().toLowerCase();
+            String value = trimmed.substring(colon + 1).trim();
+            if (value.length() >= 2
+                    && ((value.startsWith("\"") && value.endsWith("\""))
+                    || (value.startsWith("'") && value.endsWith("'")))) {
+                value = value.substring(1, value.length() - 1);
+            }
+            values.put(key, value);
+        }
+        if (!closed) {
+            return Meta.empty();
+        }
+        return new Meta(blankToNull(values.get("job_code")),
+                blankToNull(values.get("skill_codes")),
+                blankToNull(values.get("source_title")),
+                blankToNull(values.get("source_url")),
+                blankToNull(values.get("author")),
+                blankToNull(values.get("retrieved_at")),
+                blankToNull(values.get("license")));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private record Meta(String jobCode, String skillCodes, String sourceTitle, String sourceUrl,
+                        String author, String retrievedAt, String license) {
+        static Meta empty() {
+            return new Meta(null, null, null, null, null, null, null);
+        }
     }
 
     /**
@@ -138,7 +219,8 @@ public class KbCorpusRegistry {
     /** 列出当前登记的全部语料，供自检与界面展示。 */
     public List<Map<String, Object>> list() {
         List<Map<String, Object>> rows = new ArrayList<>(db.list(
-                "SELECT code, title, source, category, chunk_count FROM kb_doc_ref ORDER BY id"));
+                "SELECT code, title, source, category, job_code, skill_codes, source_url,"
+                        + " author, retrieved_at, license, chunk_count FROM kb_doc_ref ORDER BY id"));
         return rows;
     }
 }

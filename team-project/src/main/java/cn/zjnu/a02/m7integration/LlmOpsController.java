@@ -11,6 +11,7 @@ import cn.zjnu.a02.ai.AiService;
 import cn.zjnu.a02.ai.cost.LlmCallLogService;
 import cn.zjnu.a02.common.api.ApiResponse;
 import cn.zjnu.a02.platform.ratelimit.LlmRateLimiter;
+import cn.zjnu.a02.platform.security.AuthContext;
 import cn.zjnu.a02.platform.security.RequireRole;
 
 /**
@@ -50,7 +51,7 @@ public class LlmOpsController {
     /** 面向所有登录用户的只读统计视图（界面「模型与成本」面板使用）。 */
     @GetMapping("/platform/llm-stats")
     public ApiResponse<Map<String, Object>> userStats(@RequestParam(defaultValue = "7") int days) {
-        Map<String, Object> stats = callLogService.stats(days);
+        Map<String, Object> stats = callLogService.stats(days, AuthContext.userId());
         return ApiResponse.ok(withLimitState(stats));
     }
 

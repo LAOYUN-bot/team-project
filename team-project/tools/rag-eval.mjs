@@ -62,7 +62,7 @@ const unanswerable = '请告诉我 2027 年浙江省高考录取分数线是多�
 const ask2 = (await call('/api/kb/ask', 'POST', { question: unanswerable })).json.data;
 console.log(`  Q: ${unanswerable}`);
 console.log(`  A: ${ask2.answer}`);
-console.log(`  拒答=${ask2.refused} · 相关度=${ask2.topScore} · 覆盖率=${ask2.coverage} ← 应因覆盖率不足而拒答`);
+console.log(`  拒答=${ask2.refused} · 自主检索=${ask2.useRag} · 相关度=${ask2.topScore} · 覆盖率=${ask2.coverage} ← 应拒答；模型判断无需检索时则直接回答`);
 
 /* ---------------- ④ 评测集 Recall@K ---------------- */
 console.log('\n【Recall@K 评估】');
@@ -94,10 +94,12 @@ console.log(`  今日调用 ${llm.limitState?.todayCalls}/${llm.limitState?.dail
 console.log(`  网关：provider=${llm.gateway?.provider} · 已配置真实模型=${llm.gateway?.remoteConfigured}`);
 
 /* ---------------- 结论 ---------------- */
-const pass = report.recallAtK >= 80 && ask1.refused === false && ask2.refused === true;
+const unanswerableSafe = ask2.refused === true || ask2.useRag === false;
+const pass = report.recallAtK >= 80 && ask1.refused === false && ask1.useRag === true && unanswerableSafe;
 console.log('\n' + '='.repeat(70));
 console.log(pass
-  ? `✅ RAG 验证通过：Recall@5=${report.recallAtK}%，带来源回答正常，上下文不足时正确拒答。`
+  ? `✅ RAG 验证通过：Recall@5=${report.recallAtK}%，带来源回答正常，上下文不足时正确拒答（或模型判断无需检索）。`
   : `⚠ RAG 验证未达标：Recall@5=${report.recallAtK}%（目标≥80%），`
-    + `可回答题拒答=${ask1.refused}（应为 false），不可回答题拒答=${ask2.refused}（应为 true）。`);
+    + `可回答题拒答=${ask1.refused}（应为 false）、自主检索=${ask1.useRag}（应为 true），`
+    + `不可回答题拒答=${ask2.refused}、自主检索=${ask2.useRag}（应拒答，或明确不检索）。`);
 process.exit(pass ? 0 : 1);

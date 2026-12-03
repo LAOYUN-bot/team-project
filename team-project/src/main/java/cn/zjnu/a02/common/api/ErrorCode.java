@@ -37,7 +37,8 @@ public enum ErrorCode {
 
     // ---- 5xxxx AI ----
     AI_DEGRADED(50001, 200, "AI 服务已降级为本地模板，结果仅供参考"),
-    AI_OUTPUT_INVALID(50002, 500, "AI 输出未通过结构校验且兜底失败");
+    AI_OUTPUT_INVALID(50002, 500, "AI 输出未通过结构校验且兜底失败"),
+    AI_UNAVAILABLE(50003, 503, "真实模型不可用，请管理员检查模型配置后重试");
 
     private final int code;
     private final int httpStatus;

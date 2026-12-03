@@ -8,9 +8,9 @@ server:
 spring:
   application:
     name: a02-career-navigator
-  # 默认 profile：H2 内存库，零配置启动（无 Docker / 无 MySQL 也可演示）
+  # 默认 profile：H2 文件库，零配置启动；数据写入 team-project/data/a02.mv.db，重启不丢
   datasource:
-    url: jdbc:h2:mem:a02;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    url: jdbc:h2:file:./data/a02;MODE=MySQL;DATABASE_TO_LOWER=TRUE
     driver-class-name: org.h2.Driver
     username: sa
     password: ''
@@ -18,7 +18,7 @@ spring:
     init:
       mode: always
       schema-locations: classpath:db/schema.sql
-      data-locations: classpath:db/data.sql
+      # 参考数据由 ReferenceDataSeeder 幂等执行，避免重复启动时 INSERT 冲突或覆盖已保存配置
       encoding: UTF-8
   h2:
     console:
@@ -46,12 +46,15 @@ a02:
   # AI 能力层（v2.0：自建统一模型网关，不再依赖任何指定商业平台）
   # ==========================================================================
   ai:
-    # 通道：mock = 本地规则模板（离线可跑、零成本）；openai = OpenAI 兼容协议
+    # 通道：mock = 本地规则模板（仅 AI_STRICT=false 时用于离线演示/测试）；openai = OpenAI 兼容协议
     # DeepSeek / 通义千问 / 智谱 / Ollama 都兼容该协议，差异只在 base-url + model
-    provider: mock
+    provider: ${AI_PROVIDER:mock}
     # 模型分层（v2.0 §3.4.1）：dev 走本地 Ollama（零费用），standard/demo 走云端
     tier: ${AI_TIER:dev}
+    # 仅在 strict=false 时允许降级到 mock
     fallback-enabled: true
+    # 严格模式：没有真实模型/调用失败时明确报错，禁止用本地模板冒充 AI 结果
+    strict: ${AI_STRICT:true}
     max-retry: 2
     temperature:
       path: 0.3          # 路径生成求稳定
@@ -97,6 +100,17 @@ a02:
     mock:
       chaos: ${MOCK_CHAOS:false}   # true 时首次结构化输出缺字段，演示校验重试
       stream-delay-ms: 18
+
+  # ==========================================================================
+  # 联网搜索（伙伴/情景练习按需触发；禁止 mock 兜底）
+  # 默认 Serper：https://serper.dev  可选 Bing：https://learn.microsoft.com/bing/search-apis/bing-web-search/overview
+  # ==========================================================================
+  web-search:
+    provider: ${WEB_SEARCH_PROVIDER:serper}       # serper | bing
+    api-key: ${WEB_SEARCH_API_KEY:}               # 从环境变量注入，禁止提交真实 Key
+    endpoint: ${WEB_SEARCH_ENDPOINT:}             # 留空按 provider 使用官方 endpoint；可配代理/测试地址
+    timeout-ms: ${WEB_SEARCH_TIMEOUT_MS:8000}     # 连接/读取超时（1–30 秒）
+    max-results: ${WEB_SEARCH_MAX_RESULTS:4}      # 最多返回条数（1–10）
 
   # ==========================================================================
   # RAG 自建管线（v2.0 §3.3.2 / FR-7.2）

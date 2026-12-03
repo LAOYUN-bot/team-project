@@ -61,25 +61,24 @@ public class CareerPathService {
     // ------------------------------------------------------------------
 
     @Transactional
-    public Map<String, Object> generate(long userId, Integer horizonYears) {
-        return generate(userId, horizonYears, false);
-    }
-
-    /**
-     * 生成职业路径。
-     *
-     * @param chaos 演示开关：为 true 时让 AI 首次输出故意缺少必填字段，
-     *              用于现场展示「校验失败 → 带错误原因回灌重试 → 成功」的健壮性链路（D-1）
-     */
-    @Transactional
-    public Map<String, Object> generate(long userId, Integer horizonYears, boolean chaos) {
+    public Map<String, Object> generate(long userId, Integer targetMonths, boolean chaos) {
+        if (targetMonths == null || targetMonths < 1 || targetMonths > 120) {
+            throw new BizException(ErrorCode.INVALID_ARGUMENT,
+                    "请填写 1-120 个月的目标时间，例如 18 个月");
+        }
+        if (!perception.isBasicProfileComplete(userId)) {
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "请先填写基础信息");
+        }
+        if (!perception.isAssessmentComplete(userId)) {
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "请先完成能力测评");
+        }
         Long targetJobId = perception.targetJobId(userId);
         if (targetJobId == null) {
             throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "请先设置目标岗位");
         }
         Map<String, Object> userContext = perception.userContext(userId);
         int weeklyHours = toInt(userContext.get("weeklyHours"), 8);
-        int horizon = horizonYears == null ? 4 : Math.max(3, Math.min(5, horizonYears));
+        int horizon = (int) Math.ceil(targetMonths / 12.0);
 
         Map<String, Object> gap = cognition.computeGap(userId, targetJobId);
         @SuppressWarnings("unchecked")
@@ -96,6 +95,7 @@ public class CareerPathService {
         Map<String, Object> aiContext = new LinkedHashMap<>();
         aiContext.put("targetJobName", String.valueOf(userContext.getOrDefault("targetJobName", "目标岗位")));
         aiContext.put("weeklyHours", weeklyHours);
+        aiContext.put("targetMonths", targetMonths);
         aiContext.put("horizonYears", horizon);
         aiContext.put("requiredSkills", requiredSkills);
         aiContext.put("education", userContext.get("education"));
@@ -105,21 +105,40 @@ public class CareerPathService {
             aiContext.put("__chaos", true);
         }
 
+        // 先让模型判断这个目标时间是否可行；不可行时不生成任何路径
+        var feasibleResult = aiService.structured("path_feasibility", userId, aiContext, null);
+        if (feasibleResult.degraded() || feasibleResult.fallbackUsed()) {
+            throw new BizException(ErrorCode.AI_UNAVAILABLE,
+                    "无法判断目标时间是否可行：真实模型不可用，请管理员检查模型配置后重试");
+        }
+        Map<String, Object> feasibility = feasibleResult.data();
+        if (!(feasibility.get("feasible") instanceof Boolean feasible)) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID, "模型没有返回可行/不可行结论");
+        }
+        if (!feasible) {
+            String reason = String.valueOf(feasibility.getOrDefault("reason", "该目标时间与当前基础不匹配"));
+            throw new BizException(ErrorCode.INVALID_ARGUMENT, "该目标时间不可行：" + reason);
+        }
+
         // 画像指纹缓存键：同一画像重复点击不重复调用模型（NFR-1 / R-2 Token 保护）
-        String fingerprint = CommonUtils.fingerprint(userId + "|" + horizon + "|" + requiredSkills + "|" + weeklyHours);
+        String fingerprint = CommonUtils.fingerprint(userId + "|" + targetMonths + "|" + requiredSkills + "|" + weeklyHours);
         Map<String, Object> cached = db.one("SELECT id FROM career_path WHERE user_id=? AND status='ACTIVE'"
                 + " ORDER BY id DESC LIMIT 1", userId);
 
         var result = aiService.structured("path", userId, aiContext, null);
+        if (result.degraded() || result.fallbackUsed()) {
+            throw new BizException(ErrorCode.AI_UNAVAILABLE,
+                    "职业路径未生成：真实模型不可用，请管理员检查模型配置后重试");
+        }
         Map<String, Object> data = result.data();
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> stages = (List<Map<String, Object>>) (List<?>) data.get("stages");
 
         // 旧路径置为 SUPERSEDED，保证同一时刻只有一条 ACTIVE 路径
         db.update("UPDATE career_path SET status='SUPERSEDED' WHERE user_id=? AND status='ACTIVE'", userId);
-        long pathId = db.insert("INSERT INTO career_path(user_id, target_job_id, horizon_years, status,"
-                        + " prompt_version, degraded) VALUES (?,?,?,'ACTIVE',?,?)",
-                userId, targetJobId, toInt(data.get("horizonYears"), horizon),
+        long pathId = db.insert("INSERT INTO career_path(user_id, target_job_id, horizon_years, target_months,"
+                        + " status, prompt_version, degraded) VALUES (?,?,?,?,'ACTIVE',?,?)",
+                userId, targetJobId, toInt(data.get("horizonYears"), horizon), targetMonths,
                 result.promptVersion(), result.degraded() ? 1 : 0);
 
         for (int i = 0; i < stages.size(); i++) {
@@ -143,6 +162,7 @@ public class CareerPathService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("pathId", pathId);
         response.put("horizonYears", toInt(data.get("horizonYears"), horizon));
+        response.put("targetMonths", targetMonths);
         response.put("reasoning", data.get("reasoning"));
         response.put("disclaimer", data.getOrDefault("disclaimer",
                 "本路径由 AI 生成，仅供参考，请结合自身情况核实与调整。"));
@@ -181,6 +201,7 @@ public class CareerPathService {
         result.put("exists", true);
         result.put("pathId", pathId);
         result.put("horizonYears", path.get("horizon_years"));
+        result.put("targetMonths", path.get("target_months"));
         result.put("targetJobName", path.get("target_job_name"));
         result.put("degraded", ((Number) path.get("degraded")).intValue() == 1);
         result.put("promptVersion", path.get("prompt_version"));
@@ -307,7 +328,9 @@ public class CareerPathService {
         Map<String, Object> previous = getPath(userId);
         audit.record(userId, "PATH_REPLAN", "career_path",
                 "基于最新画像重新规划，原路径阶段数=" + (previous.get("stages") instanceof List<?> l ? l.size() : 0));
-        return generate(userId, previous.get("horizonYears") instanceof Number n ? n.intValue() : 4);
+        return generate(userId, previous.get("targetMonths") instanceof Number n
+                ? n.intValue()
+                : (previous.get("horizonYears") instanceof Number h ? h.intValue() * 12 : null), false);
     }
 
     private Map<String, Object> ownedStage(long userId, long stageId) {

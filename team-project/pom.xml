@@ -71,12 +71,11 @@
       <version>${mybatis-starter.version}</version>
     </dependency>
 
-    <!-- 内存数据库：默认 profile 零配置启动（无需 Docker / MySQL） -->
+    <!-- H2：默认文件库零配置启动；H2FilePathFix 需要编译期引用 FilePathDisk -->
     <dependency>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
       <version>${h2.version}</version>
-      <scope>runtime</scope>
     </dependency>
 
     <!-- 仅取 BCryptPasswordEncoder，满足课程「密码 BCrypt 入库」要求 -->

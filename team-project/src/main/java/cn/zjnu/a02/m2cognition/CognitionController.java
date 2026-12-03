@@ -39,15 +39,23 @@ public class CognitionController {
 
     @GetMapping("/jobs")
     public ApiResponse<List<Map<String, Object>>> jobs() {
-        return ApiResponse.ok(graph.jobs());
+        return ApiResponse.ok(graph.jobs(AuthContext.userId()));
     }
 
     @GetMapping("/jobs/{id}/competency")
     public ApiResponse<Map<String, Object>> competency(@PathVariable long id) {
+        long userId = AuthContext.userId();
+        if (!graph.isJobVisible(userId, id)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "岗位不存在或无权访问");
+        }
+        var skills = graph.competencyModel(id);
         return ApiResponse.ok(Map.of(
                 "job", graph.entity(id),
-                "skills", graph.competencyModel(id),
-                "note", "权重（1-5）来自岗位能力模型，用于匹配度与差距分析"));
+                "skills", skills,
+                "configured", !skills.isEmpty(),
+                "message", skills.isEmpty()
+                        ? "该岗位尚未配置能力模型，请管理员补充岗位能力要求后重试"
+                        : "权重（1-5）来自岗位能力模型，用于匹配度与差距分析"));
     }
 
     @GetMapping("/skills/{id}/courses")
@@ -62,6 +70,10 @@ public class CognitionController {
 
     @GetMapping("/kg/migration")
     public ApiResponse<Map<String, Object>> migration(@RequestParam long from, @RequestParam long to) {
+        long userId = AuthContext.userId();
+        if (!graph.isJobVisible(userId, from) || !graph.isJobVisible(userId, to)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "岗位不存在或无权访问");
+        }
         return ApiResponse.ok(graph.migrationMap(from, to));
     }
 

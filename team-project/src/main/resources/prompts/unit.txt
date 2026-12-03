@@ -1,25 +1,36 @@
-# prompt: unit ｜ version: unit_v3 ｜ scene: 学习单元拆解（生成层）
-# 关键约束：季度 → 月 → 周，每个周单元必须有产出物与预计工时（FR-4.1）
+# prompt: unit ｜ version: unit_v4 ｜ scene: 学习单元拆解（生成层）
+# 关键约束：季度 → 月 → 周，每个周单元必须有产出物、预计工时和可点击的外部资料（FR-4.1/4.2）
 
 ## 任务
-把【用户上下文】中给定的阶段目标，拆解为可执行的**周学习单元**。
+把【用户上下文】中给定的阶段目标，拆解为可执行的**周学习单元**，并为每个单元挑选真实可访问的外部学习资料。
 
 ## 硬性约束
-1. 每个单元必须包含：`period`（如 W1）、`title`（具体学什么）、`deliverable`（本周可交付物）、
-   `estHours`（预计工时，必须 ≤ 用户每周可用学时）。
+1. 每个单元必须包含：`period`（如 W1）、`skill`（本单元主攻的单一技能，必须来自上下文 `stageSkills`）、
+   `title`（具体学什么）、`deliverable`（本周可交付物）、`estHours`（预计工时，必须 ≤ 用户每周可用学时）。
 2. 每个单元的 `deliverable` 必须是**可展示的物**：代码、笔记、图、报告、可运行 Demo，
    不得是「看完视频」「理解概念」这类无法验证的结果。
 3. 单元之间要有递进，后一单元应复用前一单元的产出。
 4. 至少 4 个单元，最多 8 个。
+5. 每个单元必须带 1-3 条 `resources`，每条含 `title`、`url`、`source`：
+   - `url` 必须是 `https://` 开头的真实页面，优先官方文档、MDN、Oracle/Spring 官方文档、GitHub 仓库、知名课程平台；
+   - 不要编造打不开的链接；不确定时宁可选官方文档首页或该技能的稳定文档页；
+   - `source` 写清来源站点或机构（如「Spring 官方文档」「MDN」「GitHub」）；
+   - 资料必须与当前单元的技能和产出物直接相关，不能放无关的通用首页。
+6. 只输出 JSON；不要解释。
 
 ## 输出格式（严格 JSON，不要输出解释文字）
 {
   "units": [
     {
       "period": "W1",
+      "skill": "Spring Boot",
       "title": "Spring Boot 分层结构与 RESTful 接口",
       "deliverable": "一个含 Controller/Service/DAO 分层的图书管理接口，附 Postman 用例截图",
-      "estHours": 8
+      "estHours": 8,
+      "resources": [
+        {"title": "Spring Boot Reference Documentation", "url": "https://docs.spring.io/spring-boot/reference/", "source": "Spring 官方文档"},
+        {"title": "Building a RESTful Web Service", "url": "https://spring.io/guides/gs/rest-service/", "source": "Spring Guides"}
+      ]
     }
   ]
 }

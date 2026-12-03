@@ -11,6 +11,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import cn.zjnu.a02.ai.AiService;
+import cn.zjnu.a02.ai.prompt.PromptLoader;
+import cn.zjnu.a02.ai.rag.GroundingDecisionService;
+import cn.zjnu.a02.ai.rag.RagService;
+import cn.zjnu.a02.ai.web.WebSearchService;
 import cn.zjnu.a02.common.api.BizException;
 import cn.zjnu.a02.common.api.ErrorCode;
 import cn.zjnu.a02.common.db.Db;
@@ -38,15 +42,23 @@ public class SimulationService {
     private final AiService aiService;
     private final JsonUtils json;
     private final AgentChatService agentChat;
+    private final GroundingDecisionService groundingDecision;
+    private final RagService ragService;
+    private final WebSearchService webSearch;
     private final AuditService audit;
     private final ApplicationEventPublisher publisher;
 
     public SimulationService(Db db, AiService aiService, JsonUtils json, AgentChatService agentChat,
-                             AuditService audit, ApplicationEventPublisher publisher) {
+                             GroundingDecisionService groundingDecision, RagService ragService,
+                             WebSearchService webSearch, AuditService audit,
+                             ApplicationEventPublisher publisher) {
         this.db = db;
         this.aiService = aiService;
         this.json = json;
         this.agentChat = agentChat;
+        this.groundingDecision = groundingDecision;
+        this.ragService = ragService;
+        this.webSearch = webSearch;
         this.audit = audit;
         this.publisher = publisher;
     }
@@ -103,6 +115,17 @@ public class SimulationService {
     @Transactional
     public Map<String, Object> sendMessage(long userId, long sessionId, String message,
                                            Consumer<String> onToken) {
+        return sendMessage(userId, sessionId, message, onToken, null);
+    }
+
+    /**
+     * 多轮对话：回答前由模型决定是否查知识库/联网，检索结果拼进角色提示词。
+     * 本轮是否联网、是否检索、引用来源会随结果返回并落到 sources_json。
+     */
+    @Transactional
+    public Map<String, Object> sendMessage(long userId, long sessionId, String message,
+                                           Consumer<String> onToken,
+                                           Consumer<Map<String, Object>> onStatus) {
         Map<String, Object> session = ownedSession(userId, sessionId);
         if (!"ONGOING".equals(String.valueOf(session.get("status")))) {
             throw new BizException(ErrorCode.SESSION_FINISHED);
@@ -128,20 +151,121 @@ public class SimulationService {
         context.put("turn", turn);
         context.put("userNickname", agentChat.buildContext(userId).get("nickname"));
 
+        GroundingDecisionService.Decision decision = groundingDecision.decide(userId, message, "simulation");
+        List<RagService.SearchHit> hits = decision.useRag()
+                ? ragService.search(userId, message, 4) : List.of();
+        WebSearchService.Result web = decision.useWeb()
+                ? webSearch.search(message) : new WebSearchService.Result(List.of(), null);
+        if (onStatus != null) {
+            Map<String, Object> status = new LinkedHashMap<>();
+            status.put("phase", "retrieving");
+            status.put("useRag", decision.useRag());
+            status.put("useWeb", decision.useWeb());
+            status.put("hitCount", hits.size());
+            status.put("webCount", web.items().size());
+            if (web.error() != null) {
+                status.put("webError", web.error());
+            }
+            onStatus.accept(status);
+        }
+
+        String systemPrompt = aiService.renderCoachPrompt(context);
+        if (decision.useRag() || decision.useWeb()) {
+            StringBuilder prompt = new StringBuilder(systemPrompt);
+            prompt.append("\n\n【本轮检索状态】");
+            prompt.append(decision.useRag() ? "已查知识库（命中 " + hits.size() + " 条）；" : "未查知识库；");
+            prompt.append(decision.useWeb() ? "已联网（命中 " + web.items().size() + " 条）。" : "未联网。");
+            if (decision.useRag()) {
+                prompt.append("\n\n").append(hits.isEmpty()
+                        ? "【知识库没有可用片段】不要编造岗位要求或政策；需要事实时坦白说资料里没看到。"
+                        : "【知识库片段】\n" + snippetBlock(hits));
+            }
+            if (decision.useWeb()) {
+                prompt.append("\n\n").append(web.items().isEmpty()
+                        ? "【联网没有返回结果】" + (web.error() == null ? "" : web.error())
+                        + " 不要编造网页内容或链接。"
+                        : "【联网结果】\n" + webBlock(web.items()));
+            }
+            systemPrompt = prompt.toString();
+        }
+
         StringBuilder buffer = new StringBuilder();
-        aiService.streamRolePlay(userId, context, history, chunk -> {
+        aiService.stream("coach", userId, context, history, systemPrompt, chunk -> {
             buffer.append(chunk);
             onToken.accept(chunk);
         });
-        db.insert("INSERT INTO chat_message(session_id, role, content, is_ai_generated) VALUES (?,?,?,1)",
-                chatSessionId, "assistant", buffer.toString());
+        List<Map<String, Object>> citations = citations(hits, web.items());
+        String sourcesJson = citations.isEmpty() ? null : json.stringify(citations);
+        db.insert("INSERT INTO chat_message(session_id, role, content, is_ai_generated, sources_json)"
+                        + " VALUES (?,?,?,1,?)", chatSessionId, "assistant", buffer.toString(), sourcesJson);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("sessionId", sessionId);
         result.put("turn", turn);
         result.put("reply", buffer.toString());
         result.put("canEvaluate", turn >= MIN_TURNS_FOR_EVALUATION);
+        result.put("useRag", decision.useRag());
+        result.put("useWeb", decision.useWeb());
+        result.put("ragReason", decision.reason());
+        result.put("ragDegraded", decision.degraded());
+        result.put("webCount", web.items().size());
+        result.put("webError", web.error());
+        result.put("citations", citations);
         return result;
+    }
+
+    private String snippetBlock(List<RagService.SearchHit> hits) {
+        StringBuilder block = new StringBuilder();
+        for (int i = 0; i < hits.size(); i++) {
+            RagService.SearchHit hit = hits.get(i);
+            block.append('[').append(i + 1).append("] ").append(hit.docTitle())
+                    .append("（").append(hit.source()).append("）：")
+                    .append(clip(hit.content(), 260)).append('\n');
+        }
+        return block.toString();
+    }
+
+    private String webBlock(List<WebSearchService.Item> items) {
+        StringBuilder block = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            WebSearchService.Item item = items.get(i);
+            block.append('[').append(i + 1).append("] ").append(item.title())
+                    .append("（").append(item.source()).append("，").append(item.url()).append("）：")
+                    .append(clip(item.snippet(), 220)).append('\n');
+        }
+        return block.toString();
+    }
+
+    private List<Map<String, Object>> citations(List<RagService.SearchHit> hits,
+                                                List<WebSearchService.Item> webItems) {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (RagService.SearchHit hit : hits) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("type", "rag");
+            item.put("title", hit.docTitle());
+            item.put("source", hit.source());
+            item.put("category", hit.category());
+            item.put("excerpt", clip(hit.content(), 160));
+            list.add(item);
+        }
+        for (WebSearchService.Item web : webItems) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("type", "web");
+            item.put("title", web.title());
+            item.put("source", web.source());
+            item.put("url", web.url());
+            item.put("excerpt", clip(web.snippet(), 160));
+            list.add(item);
+        }
+        return list;
+    }
+
+    private static String clip(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String value = text.strip();
+        return value.length() <= max ? value : value.substring(0, max) + "…";
     }
 
     /** 历史消息（供角色扮演作为上下文）。 */
@@ -278,7 +402,7 @@ public class SimulationService {
         result.put("minTurns", MIN_TURNS_FOR_EVALUATION);
         result.put("rubric", db.camelList("SELECT dim_key, name, weight, description FROM rubric_dimension"
                 + " WHERE scenario_id=? ORDER BY id", session.get("scenario_id")));
-        result.put("messages", db.camelList("SELECT id, role, content, is_ai_generated, created_at"
+        result.put("messages", db.camelList("SELECT id, role, content, is_ai_generated, sources_json, created_at"
                 + " FROM chat_message WHERE session_id=? ORDER BY id", chatSessionId));
         result.put("evaluation", evaluationOf(sessionId));
         return result;

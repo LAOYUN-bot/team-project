@@ -88,6 +88,21 @@ public class ExecutionController {
         return ApiResponse.ok(taskService.stats(AuthContext.userId()));
     }
 
+    @GetMapping("/learning/timer")
+    public ApiResponse<Map<String, Object>> timer() {
+        return ApiResponse.ok(taskService.timerStatus(AuthContext.userId()));
+    }
+
+    @PostMapping("/learning/timer/start")
+    public ApiResponse<Map<String, Object>> timerStart() {
+        return ApiResponse.ok(taskService.startTimer(AuthContext.userId()));
+    }
+
+    @PostMapping("/learning/timer/end")
+    public ApiResponse<Map<String, Object>> timerEnd() {
+        return ApiResponse.ok(taskService.endTimer(AuthContext.userId()));
+    }
+
     @GetMapping("/learning/heatmap")
     public ApiResponse<List<Map<String, Object>>> heatmap(@RequestParam(defaultValue = "84") int days) {
         return ApiResponse.ok(taskService.heatmap(AuthContext.userId(), days));
@@ -128,6 +143,13 @@ public class ExecutionController {
                         token -> {
                             try {
                                 emit(emitter, "token", Map.of("t", token));
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                        },
+                        status -> {
+                            try {
+                                emit(emitter, "status", status);
                             } catch (Exception e) {
                                 throw new IllegalStateException(e);
                             }

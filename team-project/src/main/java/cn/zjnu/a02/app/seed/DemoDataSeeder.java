@@ -14,11 +14,6 @@ import org.springframework.stereotype.Component;
 import cn.zjnu.a02.common.db.Db;
 import cn.zjnu.a02.m1perception.PerceptionService;
 import cn.zjnu.a02.m1perception.mapper.UserMapper;
-import cn.zjnu.a02.m3decision.CareerPathService;
-import cn.zjnu.a02.m4generation.AgentChatService;
-import cn.zjnu.a02.m5execution.SimulationService;
-import cn.zjnu.a02.m5execution.TaskService;
-import cn.zjnu.a02.m6feedback.CompanionService;
 
 /**
  * 演示数据播种器。
@@ -41,24 +36,11 @@ public class DemoDataSeeder {
 
     private final Db db;
     private final PerceptionService perception;
-    private final CareerPathService careerPath;
-    private final TaskService taskService;
-    private final SimulationService simulation;
-    private final CompanionService companion;
-    private final AgentChatService agentChat;
     private final UserMapper userMapper;
 
-    public DemoDataSeeder(Db db, PerceptionService perception, CareerPathService careerPath,
-                          TaskService taskService, SimulationService simulation,
-                          CompanionService companion, AgentChatService agentChat,
-                          UserMapper userMapper) {
+    public DemoDataSeeder(Db db, PerceptionService perception, UserMapper userMapper) {
         this.db = db;
         this.perception = perception;
-        this.careerPath = careerPath;
-        this.taskService = taskService;
-        this.simulation = simulation;
-        this.companion = companion;
-        this.agentChat = agentChat;
         this.userMapper = userMapper;
     }
 
@@ -94,7 +76,7 @@ public class DemoDataSeeder {
         perception.saveConsent(userId, true, true);
         perception.saveProfile(userId, new PerceptionService.ProfileInput(
                 "本科", "计算机科学与技术", "大三", 0, "学生",
-                1001L, "后端开发,云原生,AI 应用", 10));
+                1001L, "后端开发,云原生,AI 应用", 10, null, null));
 
         // ② 感知 → 决策：能力测评（自动生成雷达 v1 与差距分析）
         perception.submitAssessment(userId, buildAnswers());
@@ -107,38 +89,11 @@ public class DemoDataSeeder {
         db.insert("INSERT INTO resume_extract_tag(user_id, tag, category, confirmed) VALUES (?,?,?,1)",
                 userId, "Git 版本控制", "SKILL");
 
-        // ③ 决策：生成 3–5 年路径（发布事件 → ④ 生成层自动拆解学习单元）
-        careerPath.generate(userId, 4);
-
-        // ⑤ 执行：先播种历史打卡（保证「学习力」维度有真实来源），再从学习单元生成任务
+        // 学习力维度的真实打卡来源；路径/单元/任务不在启动时伪造，必须由用户用真实模型生成
         seedCheckins(userId);
-        taskService.createFromUnits(userId, 6);
-        List<Object> taskIds = new ArrayList<>();
-        for (var row : db.list("SELECT id FROM learning_task WHERE user_id=? ORDER BY id LIMIT 4", userId)) {
-            taskIds.add(row.get("id"));
-        }
-        for (Object taskId : taskIds) {
-            // 任务状态变更会广播 TaskChanged → M3 自动生成画像新版本（D-3 画像动态迭代）
-            taskService.updateStatus(userId, ((Number) taskId).longValue(), "DONE");
-        }
 
-        // 留一个任务处于「进行中」，让看板有真实状态分布（H2/MySQL 均不支持 UPDATE ... LIMIT）
-        var nextTodo = db.one("SELECT id FROM learning_task WHERE user_id=? AND status='TODO' ORDER BY id LIMIT 1",
-                userId);
-        if (nextTodo != null) {
-            db.update("UPDATE learning_task SET status='DOING' WHERE id=?", nextTodo.get("id"));
-        }
-
-        // ⑦ 执行：完成一次模拟训练并评分 → 触发画像新版本 + 成长快照
-        seedSimulation(userId);
-
-        // ⑧ 生成层：播种一轮 AI 伙伴对话，让「历史会话」也有内容（FR-4.4）
-        seedAgentChat(userId);
-
-        // ⑨ 反馈：激励与偏离检查
-        companion.state(userId);
         db.update("INSERT INTO behavior_event(user_id, event_type, payload) VALUES (?,?,?)",
-                userId, "DEMO_SEEDED", "闭环演示数据已就绪");
+                userId, "DEMO_SEEDED", "演示账号基础资料与测评已就绪");
         return userId;
     }
 
@@ -173,39 +128,6 @@ public class DemoDataSeeder {
             db.update("INSERT INTO task_checkin(user_id, checkin_date, minutes, note) VALUES (?,?,?,?)",
                     userId, java.sql.Date.valueOf(date), 30 + (i % 4) * 15,
                     i % 3 == 0 ? "完成学习单元并整理了笔记" : null);
-        }
-    }
-
-    private void seedSimulation(long userId) {
-        var session = simulation.startSession(userId, 1L);
-        long sessionId = ((Number) session.get("sessionId")).longValue();
-        List<String> messages = List.of(
-                "林工你好，先说背景：需求方希望本迭代加一个导出功能，我确认过是面向运营的月报场景。"
-                        + "我理解你们排期也紧，所以我先做了影响分析——涉及 2 个接口和 1 张表，预计 3 人天。",
-                "我准备了两个方案：方案一是本迭代做简化版导出，1 人天，先满足月报；"
-                        + "方案二是完整版放到下个迭代，3 人天。我倾向方案一，风险可控。你觉得哪个更合适？",
-                "如果走方案一，前端和测试的工作我可以接过来，你只需要确认表结构调整会不会影响现有查询。"
-                        + "截止时间建议定在本周五，这样下周一就能联调。",
-                "明白，那我们就按方案一走。我会把结论同步给需求方，并写成三条动作项："
-                        + "你确认表结构、我负责接口和前端、周五前完成联调。");
-        for (String message : messages) {
-            simulation.sendMessage(userId, sessionId, message, chunk -> {
-                // 播种阶段不推送流式内容
-            });
-        }
-        simulation.evaluate(userId, sessionId);
-    }
-
-    /** 播种一轮「成长伙伴」对话，用于演示角色化对话与历史会话（FR-4.4）。 */
-    private void seedAgentChat(long userId) {
-        Long sessionId = null;
-        for (String message : List.of(
-                "我最近有点迷茫，不知道该先学什么，感觉什么都得学。",
-                "那我这周具体该做什么？")) {
-            var result = agentChat.chatStream(userId, sessionId, message, chunk -> {
-                // 播种阶段不需要流式推送
-            });
-            sessionId = ((Number) result.get("sessionId")).longValue();
         }
     }
 }

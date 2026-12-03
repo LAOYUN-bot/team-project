@@ -22,11 +22,16 @@ public final class FallbackTemplates {
                 : String.valueOf(context.getOrDefault("targetJobName", "目标岗位"));
         return switch (scene) {
             case "path" -> JsonUtilsSnapshot.PATH.formatted(job);
+            case "path_feasibility" -> JsonUtilsSnapshot.PATH_FEASIBILITY;
             case "unit" -> JsonUtilsSnapshot.UNIT;
             case "trend" -> JsonUtilsSnapshot.TREND.formatted(job, job);
             case "score" -> JsonUtilsSnapshot.SCORE;
             case "incentive" -> JsonUtilsSnapshot.INCENTIVE;
             case "resume" -> JsonUtilsSnapshot.RESUME;
+            case "rag_decision" -> JsonUtilsSnapshot.RAG_DECISION;
+            case "grounding_decision" -> JsonUtilsSnapshot.GROUNDING_DECISION;
+            case "match" -> JsonUtilsSnapshot.MATCH;
+            case "job_competency" -> JsonUtilsSnapshot.JOB_COMPETENCY;
             default -> "{}";
         };
     }
@@ -120,12 +125,50 @@ public final class FallbackTemplates {
                 }
                 """;
 
+        private static final String MATCH = """
+                {
+                  "score": 0,
+                  "level": "UNKNOWN",
+                  "summary": "【降级输出】匹配分析通道暂不可用，未生成真实匹配结论。",
+                  "evidence": ["模型未返回可用的匹配依据"]
+                }
+                """;
+
+        private static final String PATH_FEASIBILITY = """
+                {
+                  "feasible": true,
+                  "reason": "【降级输出】时间可行性通道暂不可用，先按可行处理；计划生成仍会按目标月份校验。"
+                }
+                """;
+
+        private static final String RAG_DECISION = """
+                {
+                  "useRag": true,
+                  "reason": "【降级输出】检索决策通道暂不可用，按默认策略先查资料，再由证据门槛决定是否拒答。"
+                }
+                """;
+
+        private static final String GROUNDING_DECISION = """
+                {
+                  "useRag": true,
+                  "useWeb": false,
+                  "reason": "【降级输出】接地决策通道暂不可用，默认先查本地知识库，不联网。"
+                }
+                """;
+
+        private static final String JOB_COMPETENCY = """
+                {
+                  "skills": []
+                }
+                """;
+
         private JsonUtilsSnapshot() {
         }
     }
 
     /** 便于单测断言模板始终满足业务最低要求。 */
     public static List<String> supportedScenes() {
-        return List.of("path", "unit", "trend", "score", "incentive", "resume");
+        return List.of("path", "path_feasibility", "unit", "trend", "score", "incentive", "resume",
+                "rag_decision", "grounding_decision", "match", "job_competency");
     }
 }

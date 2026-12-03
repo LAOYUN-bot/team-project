@@ -8,6 +8,7 @@ import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +46,7 @@ public class GenerationService {
     }
 
     /** 路径生成后自动拆解学习单元（闭环：④ 的输入来自 ③ 的持久化结果）。 */
+    @Order(10)
     @EventListener
     @Transactional
     public void onPathGenerated(Events.PathGenerated event) {
@@ -83,8 +85,15 @@ public class GenerationService {
         context.put("unitCount", 6);
 
         var result = aiService.structured("unit", userId, context, null);
+        if (result.degraded() || result.fallbackUsed()) {
+            throw new BizException(ErrorCode.AI_UNAVAILABLE,
+                    "学习单元未生成：真实模型不可用，请管理员检查模型配置后重试");
+        }
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> units = (List<Map<String, Object>>) (List<?>) result.data().get("units");
+        if (units == null || units.isEmpty()) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID, "模型没有返回学习单元");
+        }
 
         db.update("DELETE FROM resource_recommendation WHERE unit_id IN"
                 + " (SELECT id FROM learning_unit WHERE stage_id=?)", stageId);
@@ -99,7 +108,7 @@ public class GenerationService {
                     String.valueOf(unit.getOrDefault("title", "学习单元")),
                     String.valueOf(unit.getOrDefault("deliverable", "")),
                     Math.min(weeklyHours, toInt(unit.get("estHours"), 6)));
-            recommendForUnit(userId, unitId, String.valueOf(unit.getOrDefault("skill", "")));
+            persistResources(userId, unitId, unit.get("resources"));
         }
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -112,32 +121,54 @@ public class GenerationService {
         return response;
     }
 
-    /** 依据技能从知识图谱取课程资源（每条必须带来源，FR-4.2）。 */
-    private void recommendForUnit(long userId, long unitId, String skillName) {
-        List<Map<String, Object>> courses = new ArrayList<>();
-        if (!skillName.isBlank()) {
-            courses = db.camelList("SELECT c.id AS course_id, c.name AS course_name, c.attrs_json"
-                    + " FROM kg_entity c JOIN kg_relation r ON r.subject_id = c.id"
-                    + " JOIN kg_entity s ON s.id = r.object_id"
-                    + " WHERE r.predicate='TEACHES' AND s.name=? LIMIT 2", skillName);
+    /** 把模型给出的外部资料落库；没有链接的单元视为无效，避免无来源学习内容。 */
+    private void persistResources(long userId, long unitId, Object rawResources) {
+        if (!(rawResources instanceof List<?> list) || list.isEmpty()) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID,
+                    "学习单元缺少外部资料链接，已拒绝保存无来源内容");
         }
-        if (courses.isEmpty()) {
-            courses = db.camelList("SELECT id AS course_id, name AS course_name, attrs_json"
-                    + " FROM kg_entity WHERE type='COURSE' ORDER BY id LIMIT 1");
-        }
-        for (Map<String, Object> course : courses) {
+        int saved = 0;
+        for (Object raw : list) {
+            if (!(raw instanceof Map<?, ?> resource)) {
+                continue;
+            }
+            String title = text(resource.get("title"));
+            String url = text(resource.get("url"));
+            String source = text(resource.get("source"));
+            if (title.isBlank() || source.isBlank() || !isHttpUrl(url)) {
+                continue;
+            }
             db.insert("INSERT INTO resource_recommendation(user_id, unit_id, title, source, url, category)"
                             + " VALUES (?,?,?,?,?,?)",
-                    userId, unitId, String.valueOf(course.get("courseName")),
-                    "知识图谱课程库（" + String.valueOf(course.getOrDefault("attrsJson", "公开课程")) + "）",
-                    null, "COURSE");
+                    userId, unitId, title, source, url, "EXTERNAL");
+            saved++;
         }
+        if (saved == 0) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID,
+                    "学习单元的外部资料缺少可点击的 http(s) 链接，已拒绝保存");
+        }
+    }
+
+    private static boolean isHttpUrl(String url) {
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            return ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value).trim();
     }
 
     public List<Map<String, Object>> units(long userId) {
         List<Map<String, Object>> units = new ArrayList<>();
         for (Map<String, Object> row : db.list("SELECT u.*, s.name AS stage_name FROM learning_unit u"
-                + " JOIN path_stage s ON s.id = u.stage_id WHERE u.user_id=? ORDER BY s.seq, u.seq", userId)) {
+                + " JOIN path_stage s ON s.id = u.stage_id"
+                + " JOIN career_path p ON p.id = s.path_id AND p.status='ACTIVE'"
+                + " WHERE u.user_id=? ORDER BY s.seq, u.seq", userId)) {
             Map<String, Object> item = db.camel(row);
             item.put("resources", db.camelList("SELECT title, source, url, category"
                     + " FROM resource_recommendation WHERE unit_id=?", row.get("id")));
@@ -150,22 +181,24 @@ public class GenerationService {
         return db.camelList("SELECT * FROM learning_unit WHERE stage_id=? ORDER BY seq", stageId);
     }
 
-    /** 资源推荐接口（FR-4.2）：按技能名检索课程，可用真实图谱数据。 */
+    /** 资源推荐接口（FR-4.2）：只返回当前用户学习计划里由模型生成并落库的真实链接。 */
     public Map<String, Object> recommend(long userId, String skill) {
         if (skill == null || skill.isBlank()) {
             throw new BizException(ErrorCode.INVALID_ARGUMENT, "请指定技能关键词");
         }
         List<Map<String, Object>> rows = db.camelList(
-                "SELECT c.name AS title, c.attrs_json, '知识图谱课程库' AS source"
-                        + " FROM kg_entity c JOIN kg_relation r ON r.subject_id = c.id"
-                        + " JOIN kg_entity s ON s.id = r.object_id"
-                        + " WHERE r.predicate='TEACHES' AND (s.name LIKE ? OR s.code LIKE ?)", "%" + skill + "%", "%" + skill + "%");
+                "SELECT r.title, r.source, r.url, r.category, u.title AS unit_title"
+                        + " FROM resource_recommendation r JOIN learning_unit u ON u.id = r.unit_id"
+                        + " WHERE r.user_id=? AND r.url IS NOT NULL"
+                        + " AND (u.title LIKE ? OR r.title LIKE ? OR r.source LIKE ?)"
+                        + " ORDER BY u.seq, r.id LIMIT 10",
+                userId, "%" + skill + "%", "%" + skill + "%", "%" + skill + "%");
         if (rows.isEmpty()) {
-            rows = db.camelList("SELECT name AS title, attrs_json, '知识图谱课程库' AS source"
-                    + " FROM kg_entity WHERE type='COURSE' AND name LIKE ? LIMIT 5", "%" + skill + "%");
+            throw new BizException(ErrorCode.NOT_FOUND,
+                    "还没有与「" + skill + "」匹配的真实学习资料，请先生成学习计划或换一个技能关键词");
         }
         return Map.of("skill", skill, "resources", rows,
-                "note", "每条资源均标注来源；无来源的内容不会展示（防幻觉要求）");
+                "note", "每条资源均来自模型生成并已校验为可点击链接；无链接的内容不会展示");
     }
 
     /** 学习资源总览（答辩演示「RAG/知识库」时的数据面）。 */

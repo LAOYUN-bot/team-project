@@ -39,6 +39,8 @@
     partnerSessionId: null,
     partnerMessages: [],
   };
+  let studyTimerInterval = null;
+  let pathPollInterval = null;
 
   /* ---------------------------------------------------------------- 基础 */
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -58,16 +60,24 @@
   const err = (m) => toast(m, 'err', 4000);
   const spin = '<span class="spin"></span>';
 
+  /** 只有业务码 20001 才代表登录态失效；20002 是账号密码错误，不能混为一谈 */
+  function isSessionExpired(e) {
+    return !!e && e.code === 20001;
+  }
+
   /** 把服务端错误翻译成人话，不展示错误码与堆栈 */
   function friendlyMessage(e) {
     if (!e) return '操作没有完成，请稍后再试';
-    if (e.status === 401 || e.code === 20001) return '登录已过期，请重新登录';
+    if (isSessionExpired(e)) return '登录已过期，请重新登录';
     if (e.code === 20002) return '用户名或密码不正确';
+    if (e.status === 401) return '登录状态已失效，请重新登录';
     if (e.code === 20004) return '这个用户名已经被使用了';
-    if (e.code === 30002) return '请先完善你的基本资料';
+    if (e.code === 30002) return '请先完善基本资料';
+    if (e.code === 30003) return '请先完成能力测评';
     if (e.code === 30004) return '还没有职业路径，先制定一个吧';
     if (e.code === 30007) return '操作有点频繁，稍等一下再试';
-    if (e.code === 50001 || e.code === 50002) return 'AI 服务暂时不可用，已切换为简化结果';
+    if (e.code === 50003) return e.message || '还没有接入真实模型，请联系管理员在设置页填写 API Key';
+    if (e.code === 50002) return '模型返回的结果不完整，请重新试一次';
     if (e.code === 40001 || e.code === 40002) return '服务暂时不可用，请稍后重试';
     return e.message || '操作没有完成，请稍后再试';
   }
@@ -78,7 +88,7 @@
       if (successMessage) ok(successMessage);
       return result;
     } catch (e) {
-      if (e.status === 401 || e.code === 20001) {
+      if (isSessionExpired(e)) {
         state.me = null;
         renderAuth();
         return null;
@@ -102,6 +112,123 @@
         </div>
         ${actions ? `<div class="btn-row">${actions}</div>` : ''}
       </div>`;
+  }
+
+  function formatDuration(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds || 0));
+    const h = String(Math.floor(s / 3600)).padStart(2, '0');
+    const m = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const sec = String(s % 60).padStart(2, '0');
+    return `${h}:${m}:${sec}`;
+  }
+
+  function formatMinutes(totalMinutes) {
+    const minutes = Math.max(0, Math.round(totalMinutes || 0));
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    if (h <= 0) return `${m} 分钟`;
+    return m === 0 ? `${h} 小时` : `${h} 小时 ${m} 分钟`;
+  }
+
+  function jobDomainOf(job) {
+    const attrs = job?.attrsJson;
+    const parsed = typeof attrs === 'string' ? (() => {
+      try { return JSON.parse(attrs); } catch (e) { return {}; }
+    })() : (attrs || {});
+    return parsed.domain || '其他';
+  }
+
+  function jobGroups(jobs) {
+    const groups = {};
+    (jobs || []).forEach((job) => {
+      const domain = jobDomainOf(job);
+      (groups[domain] = groups[domain] || []).push(job);
+    });
+    return groups;
+  }
+
+  function jobIsCustom(job) {
+    try {
+      return !!JSON.parse(job.attrsJson || '{}').custom;
+    } catch {
+      return false;
+    }
+  }
+
+  function jobPickerHtml(prefix, jobs, profile) {
+    const groups = jobGroups(jobs);
+    const current = (jobs || []).find((j) => String(j.id) === String(profile.targetJobId));
+    const currentDomain = current ? jobDomainOf(current) : '';
+    const isOther = String(profile.targetJobCode || '').startsWith('CUSTOM_');
+    const domains = Object.keys(groups);
+    const domainOptions = ['<option value="">请选择大类</option>']
+      .concat(domains.map((d) => `<option value="${esc(d)}" ${d === currentDomain ? 'selected' : ''}>${esc(d)}</option>`))
+      .join('');
+    const concreteJobs = (groups[currentDomain] || []).filter((j) => !jobIsCustom(j));
+    const concrete = currentDomain
+      ? ['<option value="">请选择具体岗位</option>']
+        .concat(concreteJobs.map((j) => `<option value="${j.id}" ${!isOther && String(j.id) === String(profile.targetJobId) ? 'selected' : ''}>${esc(j.name)}</option>`))
+        .concat(`<option value="__other__" ${isOther ? 'selected' : ''}>其他（自己填写）</option>`)
+        .join('')
+      : '<option value="">请先选择大类</option>';
+    return `
+      <div class="field">
+        <label>目标岗位大类</label>
+        <select id="${prefix}-jobDomain">${domainOptions}</select>
+      </div>
+      <div class="field">
+        <label>具体岗位</label>
+        <select id="${prefix}-targetJob" ${currentDomain ? '' : 'disabled'}>${concrete}</select>
+      </div>
+      <div class="field full" id="${prefix}-customWrap" style="${isOther ? '' : 'display:none'}">
+        <label>其他岗位名称</label>
+        <input id="${prefix}-customJob" maxlength="50" value="${isOther ? esc(profile.targetJobName || '') : ''}" placeholder="例如：新能源产品经理" />
+        <div class="hint">保存后会作为你的专属岗位写入数据库，下次进入按原值回显。</div>
+      </div>`;
+  }
+
+  function wireJobPicker(prefix, jobs) {
+    const domain = $(`#${prefix}-jobDomain`);
+    const job = $(`#${prefix}-targetJob`);
+    const wrap = $(`#${prefix}-customWrap`);
+    const groups = jobGroups(jobs);
+    const fill = () => {
+      const d = domain.value;
+      if (!d) {
+        job.innerHTML = '<option value="">请先选择大类</option>';
+        job.disabled = true;
+        wrap.style.display = 'none';
+        return;
+      }
+      job.disabled = false;
+      job.innerHTML = ['<option value="">请选择具体岗位</option>']
+        .concat((groups[d] || []).filter((j) => !jobIsCustom(j)).map((j) => `<option value="${j.id}">${esc(j.name)}</option>`))
+        .concat('<option value="__other__">其他（自己填写）</option>')
+        .join('');
+      wrap.style.display = 'none';
+    };
+    const toggle = () => {
+      wrap.style.display = (domain.value === '其他' || job.value === '__other__') ? '' : 'none';
+    };
+    domain.addEventListener('change', () => { job.value = ''; fill(); toggle(); });
+    job.addEventListener('change', toggle);
+    const initialJob = job.value;
+    fill();
+    if (initialJob) job.value = initialJob;
+    toggle();
+  }
+
+  function readJobPicker(prefix) {
+    const domain = $(`#${prefix}-jobDomain`).value;
+    const job = $(`#${prefix}-targetJob`).value;
+    if (!domain) throw new Error('请选择目标岗位大类');
+    if (domain === '其他' || job === '__other__') {
+      const name = $(`#${prefix}-customJob`).value.trim();
+      if (name.length < 2 || name.length > 50) throw new Error('请填写 2-50 个字的其他岗位名称');
+      return { targetJobId: null, targetJobName: name, targetJobDomain: domain };
+    }
+    if (!job) throw new Error('请选择具体岗位');
+    return { targetJobId: Number(job), targetJobName: null, targetJobDomain: domain };
   }
 
   function levelBadge(level) {
@@ -240,11 +367,19 @@
    * 今日
    * ================================================================== */
   async function viewHome() {
-    const [panel, companion] = await Promise.all([api.growthPanel(), api.companionState()]);
+    if (!state.me?.assessmentComplete) {
+      await route('assessment');
+      return;
+    }
+    const [panel, companion] = await Promise.all([
+      api.growthPanel(),
+      api.companionState().catch(() => null),
+    ]);
     const dims = [...(panel.radar?.dimensions || [])].sort((a, b) => b.score - a.score);
     const progress = panel.progress || {};
     const alerts = panel.alerts || [];
-    const milestones = companion.milestones || [];
+    const companionSafe = companion || {};
+    const milestones = companionSafe.milestones || [];
     const name = state.me?.nickname || state.me?.username || '';
     const strengths = dims.slice(0, 3);
     const focus = dims.slice(-2).reverse();
@@ -258,15 +393,15 @@
               <div class="card-title">今天的第一件事</div>
               <div class="card-sub">完成一件小事，比计划十件更有用</div>
             </div>
-            ${badge(`连续 ${companion.streakDays || 0} 天`, 'accent')}
+            ${badge(`连续 ${companionSafe.streakDays || 0} 天`, 'accent')}
           </div>
-          <div class="callout accent" style="margin-top:14px">${esc(companion.message || '')}</div>
+          <div class="callout accent" style="margin-top:14px">${esc(companionSafe.message || '接入真实模型后，这里会出现今天的提醒。')}</div>
           <div style="margin-top:14px">
             <div class="hint" style="margin-bottom:6px">接下来</div>
-            <div style="font-size:14px;font-weight:600">${esc(companion.nextAction || '完成一次能力自评')}</div>
+            <div style="font-size:14px;font-weight:600">${esc(companionSafe.nextAction || '配置真实模型，生成今天的行动建议')}</div>
           </div>
           <div class="btn-row" style="margin-top:16px">
-            <button class="primary" id="btn-checkin">完成今日打卡</button>
+            <button class="primary" data-go="plan">去学习计划计时</button>
             <button class="ghost" data-go="practice">做一次练习</button>
           </div>
           ${milestones.length ? `
@@ -336,11 +471,6 @@
     Charts.ring($('#home-ring'), progress.percent || 0, { label: '完成率', size: 168 });
     if (dims.length) Charts.radar($('#home-radar'), dims, { size: 300 });
 
-    $('#btn-checkin').addEventListener('click', () => guard(async () => {
-      await api.checkin(30, null);
-      await route('home');
-    }, '今天的学习已记录'));
-
     $$('[data-go]').forEach((el) => el.addEventListener('click', () => route(el.dataset.go)));
     $$('[data-dismiss-alert]').forEach((el) => el.addEventListener('click', () => guard(async () => {
       await api.resolveAlert(Number(el.dataset.dismissAlert));
@@ -387,15 +517,29 @@
 
         <div class="span-3 card">
           <div class="card-title">与目标岗位的匹配度</div>
-          ${match ? `
+          ${match && match.ready ? `
             <div class="stat" style="margin-top:8px">
               <div class="stat-value">${fmt(match.matchRate)}<span style="font-size:16px;font-weight:500;color:var(--text-dim)">%</span></div>
-              <div class="stat-hint">${esc(match.jobName || '')} · ${esc(match.level || '')}</div>
+              <div class="stat-hint">${esc(match.jobName || '')} · ${esc(match.level || '')} · 由模型分析</div>
             </div>
             <div class="progress ${match.matchRate >= 70 ? 'accent' : ''}" style="margin:12px 0 16px"><i style="width:${Math.min(100, match.matchRate)}%"></i></div>
+            ${match.summary ? `<div class="callout" style="margin-bottom:12px">${esc(match.summary)}</div>` : ''}
             <div class="hint" style="margin-bottom:8px">按能力维度看</div>
             <div id="match-bars"></div>
-          ` : `<div class="callout muted" style="margin-top:10px">在设置里选择目标岗位后，这里会显示匹配度。</div>`}
+            ${(match.evidence || []).length ? `
+              <div style="margin-top:14px">
+                <div class="hint" style="margin-bottom:6px">分析依据</div>
+                ${(match.evidence || []).map((e) => `<div class="output">${esc(typeof e === 'string' ? e : JSON.stringify(e))}</div>`).join('')}
+              </div>` : ''}
+          ` : `
+            <div class="callout muted" style="margin-top:10px">
+              还没有匹配分析。完成能力自评后，让模型结合你的画像和目标岗位给出结果。
+            </div>
+            <div class="btn-row" style="margin-top:14px">
+              <button class="primary" id="btn-analyze-match">生成匹配分析</button>
+            </div>
+            <p class="hint" style="margin-top:10px">没有完成测评时，不会显示任何猜测的百分比。</p>
+          `}
         </div>
 
         <div class="span-6 card">
@@ -438,7 +582,7 @@
 
     if (dims.length) Charts.radar($('#ability-radar'), dims, { size: 360, previous });
 
-    if (match) {
+    if (match && match.ready) {
       Charts.bars($('#match-bars'), (match.dimensionContributions || []).slice(0, 5).map((d) => ({
         label: d.dimensionLabel,
         value: d.radarScore,
@@ -446,6 +590,13 @@
         color: Charts.colors.primary,
       })));
     }
+    const analyzeBtn = $('#btn-analyze-match');
+    if (analyzeBtn) analyzeBtn.addEventListener('click', () => guard(async () => {
+      analyzeBtn.disabled = true;
+      analyzeBtn.textContent = '模型分析中…';
+      await api.matchAnalyze(match?.jobId);
+      await route('ability');
+    }, '匹配分析已生成'));
     if (gap?.items?.length) {
       Charts.bars($('#gap-bars'), gap.items.slice(0, 6).map((i) => ({
         label: i.skillName,
@@ -480,11 +631,59 @@
   /* ==================================================================
    * 职业路径
    * ================================================================== */
+  function stopPathPoll() {
+    if (pathPollInterval) {
+      clearInterval(pathPollInterval);
+      pathPollInterval = null;
+    }
+  }
+
+  function pollPathGeneration(routeKey) {
+    stopPathPoll();
+    pathPollInterval = setInterval(async () => {
+      try {
+        const status = await api.pathStatus();
+        if (status?.status && status.status !== 'RUNNING') {
+          stopPathPoll();
+          await route(routeKey);
+        }
+      } catch (e) {
+        stopPathPoll();
+      }
+    }, 2000);
+  }
+
   async function viewPath() {
-    const [path, match] = await Promise.all([
+    const [path, match, generation] = await Promise.all([
       api.path().catch(() => ({ exists: false })),
       api.match().catch(() => null),
+      api.pathStatus().catch(() => null),
     ]);
+    const running = generation?.status === 'RUNNING';
+    const failed = generation?.status === 'FAILED' ? (generation.error || '上次生成没有完成') : '';
+
+    if (running) {
+      $('#page').innerHTML = `
+        ${pageHead('职业路径', '正在按你的目标岗位生成新的路线。')}
+        <div class="grid bento">
+          <div class="span-6 card">
+            <div class="card-title">正在生成职业路径</div>
+            <div class="callout" style="margin-top:14px">
+              目标岗位或目标时间已经更新，模型正在重新分析。你可以切到学习计划或别的页面，
+              回来时这里会继续显示进度，不会退回旧路线。
+            </div>
+            <div class="steps" style="margin-top:18px">
+              <div class="step active"><span class="dot"></span>了解你的情况</div>
+              <div class="step"><span class="dot"></span>判断目标时间是否可行</div>
+              <div class="step"><span class="dot"></span>安排成长阶段</div>
+              <div class="step"><span class="dot"></span>保存计划</div>
+            </div>
+          </div>
+        </div>`;
+      pollPathGeneration('path');
+      return;
+    }
+    stopPathPoll();
 
     const stageHtml = (path.stages || []).map((s) => `
       <div class="stage">
@@ -524,25 +723,28 @@
             <div>
               <div class="card-title">${path.exists && path.stages?.length ? esc(path.targetJobName || '我的发展方向') : '还没有制定路线'}</div>
               <div class="card-sub">${path.exists && path.stages?.length
-                ? `预计 ${path.horizonYears} 年 · 共 ${path.stages.length} 个阶段${match ? ` · 匹配度 ${fmt(match.matchRate)}%` : ''}`
+                ? `目标时间 ${path.targetMonths || (path.horizonYears || 0) * 12} 个月 · 共 ${path.stages.length} 个阶段${match && match.ready ? ` · 匹配度 ${fmt(match.matchRate)}%` : ''}`
                 : '告诉我你的目标，我来帮你拆成阶段'}</div>
             </div>
             <div class="btn-row">
-              <select id="horizon" style="width:auto">
-                <option value="3">3 年</option><option value="4" selected>4 年</option><option value="5">5 年</option>
-              </select>
+              <label class="hint" style="align-self:center">目标时间（月）</label>
+              <input id="target-months" type="text" inputmode="numeric" pattern="[0-9]*"
+                aria-label="目标时间（月）" placeholder="例如 6" autocomplete="off" style="width:84px"
+                value="${path.targetMonths || (path.exists ? (path.horizonYears || 0) * 12 : '')}" />
               <button class="primary" id="btn-generate">${path.exists ? '重新制定' : '开始制定'}</button>
               ${path.exists ? '<button class="btn ghost" id="btn-replan">换个思路</button>' : ''}
             </div>
           </div>
           <div id="path-progress"></div>
+          ${failed ? `<div class="callout warn" style="margin-bottom:10px">上次生成没有完成：${esc(failed)}。可以调整目标时间后重试。</div>` : ''}
+          <div class="hint" style="margin:6px 0 10px">先用模型判断这个时间是否可行；不可行会直接说明原因，不会硬编计划。</div>
           ${path.exists && path.stages?.length
             ? `<div class="timeline" style="margin-top:6px">${stageHtml}</div>`
             : '<div class="callout muted">路线会分成几个阶段，每个阶段都有明确的目标、要掌握的技能，以及可以拿出来看的结果。</div>'}
         </div>
       </div>`;
 
-    $('#btn-generate').addEventListener('click', () => generatePath(Number($('#horizon').value)));
+    $('#btn-generate').addEventListener('click', () => generatePath(Number($('#target-months').value)));
     const replan = $('#btn-replan');
     if (replan) replan.addEventListener('click', () => guard(async () => {
       await api.replan();
@@ -561,10 +763,15 @@
     }));
   }
 
-  async function generatePath(horizonYears) {
+  async function generatePath(targetMonths) {
+    if (!targetMonths || targetMonths < 1 || targetMonths > 120) {
+      err('目标时间请填 1–120 个月');
+      return;
+    }
     const host = $('#path-progress');
     const steps = [
       ['ANALYZE', '了解你的情况'],
+      ['FEASIBILITY', '判断目标时间是否可行'],
       ['GENERATE', '安排成长阶段'],
       ['VALIDATE', '检查每个阶段要做的事'],
       ['PERSIST', '保存计划'],
@@ -580,22 +787,26 @@
 
     const btn = $('#btn-generate');
     btn.disabled = true;
+    let failed = false;
     try {
-      await api.generatePathStream({ horizonYears }, (name, data) => {
+      await api.generatePathStream({ targetMonths }, (name, data) => {
         if (name === 'progress') {
           if (data.step === 'ANALYZE') setStep('ANALYZE', 'active');
-          else if (data.step === 'PROMPT') { setStep('ANALYZE', 'done'); setStep('GENERATE', 'active'); }
-          else if (data.step === 'GENERATE') setStep('GENERATE', 'active');
-          else if (data.step === 'VALIDATE') setStep('VALIDATE', 'active');
+          else if (data.step === 'FEASIBILITY') { setStep('ANALYZE', 'done'); setStep('FEASIBILITY', 'active'); }
+          else if (data.step === 'GENERATE') { setStep('FEASIBILITY', 'done'); setStep('GENERATE', 'active'); }
+          else if (data.step === 'VALIDATE') { setStep('GENERATE', 'done'); setStep('VALIDATE', 'active'); }
           else if (data.step === 'PERSIST') { setStep('VALIDATE', 'done'); setStep('PERSIST', 'active'); }
         } else if (name === 'done') {
           steps.forEach(([k]) => setStep(k, 'done'));
         } else if (name === 'error') {
+          failed = true;
           host.innerHTML = `<div class="callout danger">${esc(data.message || '生成没有完成，请稍后重试')}</div>`;
         }
       });
-      ok('路线已生成');
-      setTimeout(() => route('path'), 500);
+      if (!failed) {
+        ok('路线已生成');
+        setTimeout(() => route('path'), 500);
+      }
     } catch (e) {
       err(friendlyMessage(e));
     } finally {
@@ -607,9 +818,18 @@
    * 学习计划
    * ================================================================== */
   async function viewPlan() {
-    const [tasks, units, stats] = await Promise.all([
+    const [tasks, units, stats, timer, generation] = await Promise.all([
       api.tasks(), api.units().catch(() => []), api.learningStats(),
+      api.timerStatus().catch(() => ({ active: false, todayMinutes: 0 })),
+      api.pathStatus().catch(() => null),
     ]);
+    const pathRunning = generation?.status === 'RUNNING';
+    const pathError = generation?.status === 'FAILED' ? (generation.error || '上次路径生成没有完成') : '';
+    if (pathRunning) {
+      pollPathGeneration('plan');
+    } else {
+      stopPathPoll();
+    }
 
     const taskHtml = tasks.length ? tasks.map((t) => `
       <div class="list-item ${t.status === 'DONE' ? 'done' : ''}">
@@ -634,14 +854,22 @@
               <div class="li-main">
                 <div class="li-title">${esc(u.period || '')} ${esc(u.title)}</div>
                 <div class="li-sub">${esc(u.deliverable || '')}${u.estHours ? ` · 约 ${fmt(u.estHours)} 小时` : ''}</div>
+                ${(u.resources || []).length ? `
+                  <div class="li-sub" style="margin-top:6px">
+                    ${u.resources.map((r) => r.url
+                      ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title || r.url)}</a>`
+                      : esc(r.title || '')).join(' · ')}
+                    <span class="muted">（外部资料，打开后请自行核对）</span>
+                  </div>` : ''}
               </div>
             </div>`).join('')}
         </div>
       </div>`).join('') : emptyBlock('制定职业路径后，这里会出现按周安排的学习内容');
 
     $('#page').innerHTML = `
-      ${pageHead('学习计划', '把大目标拆成今天就能完成的小事。',
-        '<button class="primary" id="btn-checkin">今日打卡</button>')}
+      ${pageHead('学习计划', '把大目标拆成今天就能完成的小事。')}
+      ${pathRunning ? `<div class="callout" style="margin-bottom:14px">职业路径正在按新的目标岗位生成，学习计划会在完成后自动刷新。你可以先去别的页面。</div>` : ''}
+      ${pathError ? `<div class="callout warn" style="margin-bottom:14px">职业路径生成失败：${esc(pathError)}。可以回到职业路径页重试。</div>` : ''}
       <div class="grid bento">
         <div class="span-2 card">
           <div class="stat">
@@ -650,8 +878,23 @@
           </div>
           <div class="progress accent" style="margin:12px 0 16px"><i style="width:${Math.min(100, stats.percent || 0)}%"></i></div>
           <div class="kv"><span class="k">连续学习</span><span class="v">${stats.streakDays || 0} 天</span></div>
-          <div class="kv"><span class="k">累计时长</span><span class="v">${Math.round((stats.totalMinutes || 0) / 60)} 小时</span></div>
+          <div class="kv"><span class="k">累计时长</span><span class="v" id="stat-total-minutes">${formatMinutes(stats.totalMinutes || 0)}</span></div>
           <div class="kv"><span class="k">完成任务</span><span class="v">${stats.doneTasks || 0} / ${stats.totalTasks || 0}</span></div>
+          <div class="kv"><span class="k">今日学习</span><span class="v" id="stat-today-minutes">${formatMinutes(timer.todayMinutes || stats.todayMinutes || 0)}</span></div>
+        </div>
+
+        <div class="span-2 card">
+          <div class="card-title">学习计时</div>
+          <div class="stat">
+            <div class="stat-label">本次已计时</div>
+            <div class="stat-value" id="timer-display">${formatDuration(timer.elapsedSeconds || 0)}</div>
+          </div>
+          <div class="kv"><span class="k">今日学习</span><span class="v" id="timer-today">${formatMinutes(timer.todayMinutes || stats.todayMinutes || 0)}</span></div>
+          <div class="btn-row" style="margin-top:14px">
+            <button class="primary" id="btn-timer-start" ${timer.active ? 'disabled' : ''}>开始</button>
+            <button class="btn" id="btn-timer-end" ${timer.active ? '' : 'disabled'}>结束</button>
+          </div>
+          <div class="hint" style="margin-top:10px">离开页面或退出登录会自动结束计时，并按实际时长计入今日。</div>
         </div>
 
         <div class="span-4 card">
@@ -676,10 +919,33 @@
         </div>
       </div>`;
 
-    $('#btn-checkin').addEventListener('click', () => guard(async () => {
-      await api.checkin(30, null);
+    const tickTimer = () => {
+      if (!timer.active || !timer.startedAt) return;
+      const elapsed = Math.max(0, Math.floor((Date.now() - new Date(timer.startedAt).getTime()) / 1000));
+      const display = $('#timer-display');
+      if (display) display.textContent = formatDuration(elapsed);
+      // 本次计时尚未结束，但界面上的「今日/累计」也要跟着真实时间走。
+      const elapsedMinutes = elapsed / 60;
+      const todayEl = $('#timer-today');
+      if (todayEl) todayEl.textContent = formatMinutes((timer.todayMinutes || 0) + elapsedMinutes);
+      const statToday = $('#stat-today-minutes');
+      if (statToday) statToday.textContent = formatMinutes((timer.todayMinutes || 0) + elapsedMinutes);
+      const statTotal = $('#stat-total-minutes');
+      if (statTotal) statTotal.textContent = formatMinutes((stats.totalMinutes || 0) + elapsedMinutes);
+    };
+    if (timer.active) {
+      tickTimer();
+      studyTimerInterval = setInterval(tickTimer, 1000);
+    }
+    $('#btn-timer-start').addEventListener('click', () => guard(async () => {
+      await api.timerStart();
       await route('plan');
-    }, '今天的学习已记录'));
+    }, '计时开始'));
+    $('#btn-timer-end').addEventListener('click', () => guard(async () => {
+      const result = await api.timerEnd();
+      await route('plan');
+      if (result?.ended) ok(`已结束并记入 ${result.addedMinutes} 分钟`);
+    }));
 
     const createBtn = $('#btn-create-tasks');
     if (createBtn) createBtn.addEventListener('click', () => guard(async () => {
@@ -732,7 +998,7 @@
       <div class="grid bento">
         <div class="span-3 card">
           <div class="chat tall" id="practice-chat">
-            ${(current.messages || []).map((m) => bubbleHtml(m.role, m.content, m.isAiGenerated)).join('')}
+            ${(current.messages || []).map((m) => bubbleHtml(m.role, m.content, m.isAiGenerated, m.sourcesJson)).join('')}
           </div>
           <div class="chat-input">
             <textarea id="practice-input" placeholder="输入你的回应（按 Ctrl+Enter 发送）"></textarea>
@@ -772,14 +1038,22 @@
       box.insertAdjacentHTML('beforeend', bubbleHtml('user', text, false));
       input.value = '';
       const id = `p-${Date.now()}`;
+      let started = false;
       box.insertAdjacentHTML('beforeend', `<div class="msg assistant"><div class="avatar">灯</div><div class="bubble cursor" id="${id}"></div></div>`);
       box.scrollTop = box.scrollHeight;
       try {
         await api.simulationMessageStream(current.sessionId, { message: text }, (name, data) => {
           const b = document.getElementById(id);
           if (!b) return;
-          if (name === 'token') b.textContent += data.t;
-          else if (name === 'done') {
+          if (name === 'status') {
+            const parts = ['正在想…'];
+            if (data.useRag) parts.push(`查资料 ${data.hitCount || 0} 条`);
+            if (data.useWeb) parts.push(data.webError ? '联网失败' : `联网 ${data.webCount || 0} 条`);
+            b.innerHTML = `<span class="hint">${esc(parts.join(' · '))}</span>`;
+          } else if (name === 'token') {
+            if (!started) { b.textContent = ''; started = true; }
+            b.textContent += data.t;
+          } else if (name === 'done') {
             b.classList.remove('cursor');
             current.turnCount = data.turn;
             current.canEvaluate = data.canEvaluate;
@@ -787,6 +1061,13 @@
             btn.disabled = !current.canEvaluate;
             const hint = $('#practice-hint');
             if (hint) hint.textContent = current.canEvaluate ? '可以生成反馈了' : `再聊 ${Math.max(0, 3 - current.turnCount)} 轮就能生成反馈`;
+            const cites = data.citations || [];
+            if (cites.length) {
+              b.insertAdjacentHTML('beforeend', `<div class="hint" style="margin-top:10px">参考：${cites.map((c) => c.url
+                ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title || c.url)}</a>`
+                : esc(c.title || '')).join('、')}</div>`);
+            }
+            b.insertAdjacentHTML('beforeend', `<div class="meta">AI 生成，仅供参考${data.useRag ? ' · 已查资料' : ' · 未查资料'}${data.useWeb ? (data.webError ? ' · 联网失败' : ' · 已联网') : ''}</div>`);
           } else if (name === 'error') {
             b.classList.remove('cursor');
             b.textContent = friendlyMessage({ message: data.message });
@@ -811,11 +1092,20 @@
     $('#btn-quit-practice').addEventListener('click', () => { state.practice = null; route('practice'); });
   }
 
-  function bubbleHtml(role, content, isAi) {
+  function bubbleHtml(role, content, isAi, sources) {
     const isUser = role === 'user';
+    let cites = sources;
+    if (typeof cites === 'string') {
+      try { cites = JSON.parse(cites); } catch { cites = []; }
+    }
+    const citeHtml = (Array.isArray(cites) && cites.length)
+      ? `<div class="hint" style="margin-top:10px">参考：${cites.map((c) => c.url
+          ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title || c.url)}</a>`
+          : esc(c.title || '')).join('、')}</div>`
+      : '';
     return `<div class="msg ${isUser ? 'user' : 'assistant'}">
         <div class="avatar">${isUser ? '我' : '灯'}</div>
-        <div class="bubble">${esc(content)}${isAi ? '<div class="meta">AI 生成，仅供参考</div>' : ''}</div>
+        <div class="bubble">${esc(content)}${citeHtml}${isAi ? '<div class="meta">AI 生成，仅供参考</div>' : ''}</div>
       </div>`;
   }
 
@@ -850,7 +1140,7 @@
       <div class="card" style="display:flex;flex-direction:column">
         <div class="chat tall" id="partner-chat">
           ${messages.length
-            ? messages.map((m) => bubbleHtml(m.role, m.content, m.isAiGenerated)).join('')
+            ? messages.map((m) => bubbleHtml(m.role, m.content, m.isAiGenerated, m.sourcesJson)).join('')
             : bubbleHtml('assistant', '你好，我是灯塔。最近在忙什么？需要一起理一理下一步吗？', true)}
         </div>
         <div class="chat-input">
@@ -877,14 +1167,30 @@
       const id = `c-${Date.now()}`;
       box.insertAdjacentHTML('beforeend', `<div class="msg assistant"><div class="avatar">灯</div><div class="bubble cursor" id="${id}"></div></div>`);
       box.scrollTop = box.scrollHeight;
+      let started = false;
       try {
         await api.agentChatStream({ sessionId: state.partnerSessionId, message: text }, (name, data) => {
           const b = document.getElementById(id);
           if (!b) return;
           if (name === 'meta') state.partnerSessionId = data.sessionId;
-          else if (name === 'token') { b.textContent += data.t; box.scrollTop = box.scrollHeight; }
-          else if (name === 'done') b.insertAdjacentHTML('beforeend', '<div class="meta">AI 生成，仅供参考</div>');
-          else if (name === 'error') { b.classList.remove('cursor'); b.textContent = friendlyMessage({ message: data.message }); }
+          else if (name === 'status') {
+            const parts = ['正在想…'];
+            if (data.useRag) parts.push(`查资料 ${data.hitCount || 0} 条`);
+            if (data.useWeb) parts.push(data.webError ? '联网失败' : `联网 ${data.webCount || 0} 条`);
+            b.innerHTML = `<span class="hint">${esc(parts.join(' · '))}</span>`;
+          } else if (name === 'token') {
+            if (!started) { b.textContent = ''; started = true; }
+            b.textContent += data.t;
+            box.scrollTop = box.scrollHeight;
+          } else if (name === 'done') {
+            const cites = data.citations || [];
+            if (cites.length) {
+              b.insertAdjacentHTML('beforeend', `<div class="hint" style="margin-top:10px">参考：${cites.map((c) => c.url
+                ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title || c.url)}</a>`
+                : esc(c.title || '')).join('、')}</div>`);
+            }
+            b.insertAdjacentHTML('beforeend', `<div class="meta">AI 生成，仅供参考${data.useRag ? ' · 已参考资料' : ' · 未查资料'}${data.useWeb ? (data.webError ? ' · 联网失败' : ' · 已联网') : ''}</div>`);
+          } else if (name === 'error') { b.classList.remove('cursor'); b.textContent = friendlyMessage({ message: data.message }); }
         });
       } catch (e) {
         err(friendlyMessage(e));
@@ -966,12 +1272,19 @@
             </div>`;
           return;
         }
+        const citations = r.citations || [];
+        const note = r.useRag === false
+          ? '模型判断这个问题不需要查资料，直接回答；没有引用来源。'
+          : (r.answerer === 'llm'
+            ? '由模型基于检索到的资料口语化整理，引用来源可逐条核对。'
+            : '直接从资料中摘录，未经模型改写，引用来源可逐条核对。');
         host.innerHTML = `
           <div class="hint" style="margin-bottom:8px">回答</div>
           <div style="font-size:14.5px;line-height:1.85">${esc(r.answer)}</div>
+          ${citations.length ? `
           <div style="margin-top:18px">
             <div class="hint" style="margin-bottom:8px">参考来源</div>
-            ${(r.citations || []).map((c, i) => `
+            ${citations.map((c, i) => `
               <div class="list-item" style="margin-bottom:8px">
                 <div class="li-main">
                   <div class="li-title">${i + 1}. ${esc(c.title)}</div>
@@ -979,8 +1292,8 @@
                   <div class="li-sub" style="margin-top:6px;color:var(--text-soft)">「${esc(c.excerpt)}」</div>
                 </div>
               </div>`).join('')}
-          </div>
-          <p class="hint" style="margin-top:12px">内容由 AI 整理，仅供参考。</p>`;
+          </div>` : ''}
+          <p class="hint" style="margin-top:12px">${note}</p>`;
       } catch (e) {
         host.innerHTML = `<div class="callout danger">${esc(friendlyMessage(e))}</div>`;
       }
@@ -1008,14 +1321,17 @@
    * 设置
    * ================================================================== */
   async function viewSettings() {
-    const [{ profile }, jobs, usage] = await Promise.all([
+    const [{ profile }, jobs, usage, aiCfg] = await Promise.all([
       api.getProfile(),
       api.jobs().catch(() => []),
       api.llmStats(7).catch(() => null),
+      state.me?.role === 'ADMIN' ? api.aiConfig().catch(() => null) : Promise.resolve(null),
     ]);
     const p = profile || {};
     const budget = usage?.budget || {};
     const ov = usage?.overview || {};
+    const ai = aiCfg || {};
+    const aiModels = ai.models || {};
 
     $('#page').innerHTML = `
       ${pageHead('设置', '你的资料、偏好与数据。')}
@@ -1033,13 +1349,7 @@
             <div class="field"><label>专业</label><input id="s-major" value="${esc(p.major || '')}" /></div>
             <div class="field"><label>年级 / 身份</label><input id="s-grade" value="${esc(p.grade || '')}" placeholder="如：大三、应届" /></div>
             <div class="field"><label>工作年限</label><input id="s-workYears" type="number" min="0" max="40" value="${p.workYears ?? 0}" /></div>
-            <div class="field full">
-              <label>目标岗位</label>
-              <select id="s-targetJob">
-                <option value="">请选择</option>
-                ${(jobs || []).map((j) => `<option value="${j.id}" ${String(p.targetJobId) === String(j.id) ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
-              </select>
-            </div>
+            ${jobPickerHtml('s', jobs, p)}
             <div class="field full">
               <label>每周可用来学习的时间</label>
               <input id="s-weeklyHours" type="number" min="1" max="60" value="${p.weeklyHours ?? 8}" />
@@ -1076,6 +1386,52 @@
           ${budget.alerting ? '<div class="callout warn" style="margin-top:12px">今天的用量接近上限，稍后会自动改用更快的方式应答。</div>' : ''}
         </div>
 
+        ${state.me?.role === 'ADMIN' ? `
+        <div class="span-4 card">
+          <div class="card-title">智能模型设置（管理员）</div>
+          <div class="card-sub" style="margin-bottom:14px">填写模型服务的密钥后立即生效，无需重启。密钥只保存到本机配置，页面不再显示明文。</div>
+          <div class="form-grid">
+            <div class="field">
+              <label>运行方式</label>
+              <select id="ai-provider">
+                <option value="mock" ${ai.provider !== 'openai' ? 'selected' : ''}>离线模式（本地规则）</option>
+                <option value="openai" ${ai.provider === 'openai' ? 'selected' : ''}>在线模型（DeepSeek / 通义 / 智谱 / Ollama）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>模型档位</label>
+              <select id="ai-tier">
+                ${[['dev', '轻量'], ['standard', '标准'], ['demo', '体验']].map(([v, label]) => `<option value="${v}" ${ai.tier === v ? 'selected' : ''}>${label}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field full">
+              <label>服务地址</label>
+              <input id="ai-base-url" value="${esc(ai.baseUrl || '')}" placeholder="https://api.deepseek.com/v1" />
+              <div class="hint">填到 /v1 为止；本地 Ollama 可填 http://127.0.0.1:11434/v1</div>
+            </div>
+            <div class="field full">
+              <label>API Key</label>
+              <input id="ai-api-key" type="password" autocomplete="new-password"
+                placeholder="${ai.apiKeyConfigured ? `已配置（${esc(ai.apiKeyMasked || '****')}），留空则保留` : '粘贴 API Key'}" />
+              <div class="hint">来源：${ai.apiKeySource === 'db' ? '设置页保存' : (ai.apiKeySource === 'env' ? '系统预设' : '尚未配置')}；留空表示不修改。</div>
+            </div>
+            <div class="field"><label>轻量模型</label><input id="ai-model-dev" value="${esc(aiModels.dev || '')}" /></div>
+            <div class="field"><label>标准模型</label><input id="ai-model-standard" value="${esc(aiModels.standard || '')}" /></div>
+            <div class="field"><label>体验模型</label><input id="ai-model-demo" value="${esc(aiModels.demo || '')}" /></div>
+            <div class="field"><label>备用模型</label><input id="ai-model-fallback" value="${esc(aiModels.fallback || '')}" /></div>
+            <div class="field full">
+              <label>本地模型地址</label>
+              <input id="ai-ollama-url" value="${esc(ai.ollamaBaseUrl || '')}" placeholder="http://127.0.0.1:11434/v1" />
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="primary" id="btn-ai-save">保存并生效</button>
+            <button class="btn" id="btn-ai-test">测试连接</button>
+            ${ai.apiKeyConfigured ? '<button class="btn ghost" id="btn-ai-clear">清除 Key</button>' : ''}
+          </div>
+          <div id="ai-test-result" style="margin-top:10px"></div>
+        </div>` : ''}
+
         <div class="span-2 card">
           <div class="card-title">关于 AI 建议</div>
           <div style="margin-top:10px;font-size:13px;color:var(--text-soft);line-height:1.85">
@@ -1086,18 +1442,77 @@
         </div>
       </div>`;
 
+    wireJobPicker('s', jobs);
     $('#btn-save-profile').addEventListener('click', () => guard(async () => {
+      const jobChoice = readJobPicker('s');
+      const beforeJob = state.me?.context?.targetJobId;
       await api.saveProfile({
         education: $('#s-education').value,
         major: $('#s-major').value,
         grade: $('#s-grade').value,
         workYears: Number($('#s-workYears').value || 0),
         currentJob: p.currentJob || '',
-        targetJobId: $('#s-targetJob').value ? Number($('#s-targetJob').value) : null,
+        targetJobId: jobChoice.targetJobId,
+        targetJobName: jobChoice.targetJobName,
+        targetJobDomain: jobChoice.targetJobDomain,
         interestTags: p.interestTags || '',
         weeklyHours: Number($('#s-weeklyHours').value || 8),
       });
+      state.me = await api.me();
+      if (String(beforeJob || '') !== String(state.me?.context?.targetJobId || '')) {
+        ok('已保存，正在按新目标岗位重新生成路径与学习计划');
+        await route('path');
+        return;
+      }
+      await route('settings');
     }, '已保存'));
+
+    if (state.me?.role === 'ADMIN') {
+      const collectAi = () => {
+        const payload = {
+          provider: $('#ai-provider').value,
+          tier: $('#ai-tier').value,
+          baseUrl: $('#ai-base-url').value.trim(),
+          ollamaBaseUrl: $('#ai-ollama-url').value.trim(),
+          modelDev: $('#ai-model-dev').value.trim(),
+          modelStandard: $('#ai-model-standard').value.trim(),
+          modelDemo: $('#ai-model-demo').value.trim(),
+          modelFallback: $('#ai-model-fallback').value.trim(),
+        };
+        const key = $('#ai-api-key').value.trim();
+        if (key) payload.apiKey = key;
+        return payload;
+      };
+
+      $('#btn-ai-save').addEventListener('click', () => guard(async () => {
+        await api.saveAiConfig(collectAi());
+        await route('settings');
+      }, '已保存，立即生效'));
+
+      $('#btn-ai-test').addEventListener('click', async () => {
+        const box = $('#ai-test-result');
+        box.innerHTML = loadingBlock('正在连接模型…');
+        try {
+          const r = await api.testAiConfig();
+          box.innerHTML = r.ok
+            ? `<div class="callout"><div class="ct">连接成功</div>${esc(r.message || '')}<div class="hint" style="margin-top:6px">${esc(r.provider || '')} · ${esc(r.model || '')} · ${r.latencyMs || 0}ms</div></div>`
+            : `<div class="callout warn"><div class="ct">还没连上</div>${esc(r.message || '请检查 Base URL、模型名和 Key')}</div>`;
+        } catch (e) {
+          box.innerHTML = `<div class="callout warn">${esc(friendlyMessage(e))}</div>`;
+        }
+      });
+
+      const clearBtn = $('#btn-ai-clear');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          if (!confirm('确定清除已保存的 API Key 吗？清除后会回退到系统预设或离线模式。')) return;
+          guard(async () => {
+            await api.saveAiConfig({ clearApiKey: true });
+            await route('settings');
+          }, '已清除');
+        });
+      }
+    }
 
     $('#btn-logout').addEventListener('click', async () => {
       await guard(() => api.logout());
@@ -1131,24 +1546,17 @@
   }
 
   /* ==================================================================
-   * 完善资料
+   * 完善资料（第一步：只收基础信息）
    * ================================================================== */
   async function viewOnboarding() {
-    const [{ profile }, jobs, dims, questions] = await Promise.all([
+    const [{ profile }, jobs] = await Promise.all([
       api.getProfile(),
       api.jobs().catch(() => []),
-      api.dimensions(),
-      api.questions(),
     ]);
     const p = profile || {};
-    const latest = await api.latestAssessment();
-
-    const grouped = {};
-    questions.forEach((q) => { (grouped[q.dimension] = grouped[q.dimension] || []).push(q); });
-    const dimLabel = (key) => (dims.find((d) => d.key === key) || {}).label || key;
 
     $('#page').innerHTML = `
-      ${pageHead('先花几分钟了解你', '信息越具体，后面的建议就越贴合。')}
+      ${pageHead('先花几分钟了解你', '先填基础信息，下一步再做一次能力自评。')}
       <div class="grid bento">
         <div class="span-4 card">
           <div class="card-title">基本信息</div>
@@ -1163,69 +1571,112 @@
             <div class="field"><label>专业</label><input id="f-major" value="${esc(p.major || '')}" placeholder="如：计算机科学与技术" /></div>
             <div class="field"><label>年级 / 身份</label><input id="f-grade" value="${esc(p.grade || '')}" placeholder="如：大三、应届" /></div>
             <div class="field"><label>工作年限</label><input id="f-workYears" type="number" min="0" max="40" value="${p.workYears ?? 0}" /></div>
-            <div class="field full">
-              <label>目标岗位</label>
-              <select id="f-targetJob">
-                <option value="">请选择</option>
-                ${(jobs || []).map((j) => `<option value="${j.id}" ${String(p.targetJobId) === String(j.id) ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
-              </select>
-            </div>
+            ${jobPickerHtml('f', jobs, p)}
             <div class="field full">
               <label>每周能用来学习的时间</label>
               <input id="f-weeklyHours" type="number" min="1" max="60" value="${p.weeklyHours ?? 8}" />
             </div>
           </div>
           <div class="btn-row">
-            <button class="primary" id="btn-save-basic">保存并继续</button>
-            <span class="muted">${latest.exists ? '你已经完成过自评，也可以直接提交新的' : ''}</span>
+            <button class="primary" id="btn-save-basic">保存，去做能力自评</button>
           </div>
+          <p class="hint" style="margin-top:12px">能力自评是单独的一步，做完并由模型分析后，才会出现匹配度。</p>
         </div>
 
         <div class="span-2 card">
-          <div class="card-title">能力自评</div>
-          <div class="card-sub" style="margin-bottom:14px">根据实际情况选，不必挑最好看的答案</div>
-          <div>
-            ${Object.entries(grouped).map(([dim, list]) => `
-              <div style="margin-bottom:14px">
-                <div class="hint" style="margin-bottom:6px">${esc(dimLabel(dim))}</div>
-                ${list.map((q) => `
-                  <div class="q-item" style="padding:8px 0;border-bottom:1px dashed var(--line-soft)">
-                    <div class="q-text" style="font-size:12.5px;color:var(--text-soft);margin-bottom:6px">${q.no}. ${esc(q.text)}</div>
-                    <div class="scale" data-q="${q.no}" style="display:flex;gap:5px">
-                      ${[1, 2, 3, 4, 5].map((v) => `
-                        <label class="choice" style="padding:4px 10px;font-size:12px">
-                          <input type="radio" name="q${q.no}" value="${v}" ${v === 3 ? 'checked' : ''} />${v}
-                        </label>`).join('')}
-                    </div>
-                  </div>`).join('')}
-              </div>`).join('')}
+          <div class="card-title">接下来会发生什么</div>
+          <div style="margin-top:12px;font-size:13px;color:var(--text-soft);line-height:1.9">
+            1. 保存基础信息。<br />
+            2. 进入能力自评，按真实情况选 16 道题。<br />
+            3. 模型结合自评结果，给出与目标岗位的匹配分析。<br />
+            4. 再根据你的目标时间，规划职业路径和学习内容。
           </div>
-          <button class="primary" id="btn-submit-assessment" style="width:100%;justify-content:center">提交自评</button>
         </div>
       </div>`;
 
+    wireJobPicker('f', jobs);
     $('#btn-save-basic').addEventListener('click', () => guard(async () => {
+      const jobChoice = readJobPicker('f');
       await api.saveProfile({
         education: $('#f-education').value,
         major: $('#f-major').value,
         grade: $('#f-grade').value,
         workYears: Number($('#f-workYears').value || 0),
         currentJob: p.currentJob || '',
-        targetJobId: $('#f-targetJob').value ? Number($('#f-targetJob').value) : null,
+        targetJobId: jobChoice.targetJobId,
+        targetJobName: jobChoice.targetJobName,
+        targetJobDomain: jobChoice.targetJobDomain,
         interestTags: p.interestTags || '',
         weeklyHours: Number($('#f-weeklyHours').value || 8),
       });
-      if (state.me?.profileComplete) await route('home');
-    }, '已保存'));
+      state.me = await api.me();
+      if (state.me.basicProfileComplete) await route('assessment');
+    }, '基础信息已保存'));
+  }
+
+  /* ==================================================================
+   * 能力自评（独立页面）
+   * ================================================================== */
+  async function viewAssessment() {
+    const [dims, questions, latest] = await Promise.all([
+      api.dimensions(),
+      api.questions(),
+      api.latestAssessment().catch(() => ({ exists: false })),
+    ]);
+
+    const grouped = {};
+    (questions || []).forEach((q) => { (grouped[q.dimension] = grouped[q.dimension] || []).push(q); });
+    const dimLabel = (key) => (dims.find((d) => d.key === key) || {}).label || key;
+
+    $('#page').innerHTML = `
+      ${pageHead('能力自评', '按真实情况选，不必挑最好看的答案。')}
+      <div class="grid bento">
+        <div class="span-4 card">
+          <div class="card-title">16 道自评题</div>
+          <div class="card-sub" style="margin-bottom:14px">这组结果会用于生成能力画像和岗位匹配分析</div>
+          ${(questions || []).length ? Object.entries(grouped).map(([dim, list]) => `
+            <div style="margin-bottom:14px">
+              <div class="hint" style="margin-bottom:6px">${esc(dimLabel(dim))}</div>
+              ${list.map((q) => `
+                <div class="q-item" style="padding:8px 0;border-bottom:1px dashed var(--line-soft)">
+                  <div class="q-text" style="font-size:12.5px;color:var(--text-soft);margin-bottom:6px">${q.no}. ${esc(q.text)}</div>
+                  <div class="scale" data-q="${q.no}" style="display:flex;gap:5px">
+                    ${[1, 2, 3, 4, 5].map((v) => `
+                      <label class="choice" style="padding:4px 10px;font-size:12px">
+                        <input type="radio" name="q${q.no}" value="${v}" ${v === 3 ? 'checked' : ''} />${v}
+                      </label>`).join('')}
+                  </div>
+                </div>`).join('')}
+            </div>`).join('') : '<div class="callout warn">题目暂时加载不出来，请稍后再试。</div>'}
+          <button class="primary" id="btn-submit-assessment" style="width:100%;justify-content:center">提交自评，生成能力画像</button>
+        </div>
+
+        <div class="span-2 card">
+          <div class="card-title">这一步会做什么</div>
+          <div style="margin-top:12px;font-size:13px;color:var(--text-soft);line-height:1.9">
+            1. 把你的选择折算成 8 个能力维度。<br />
+            2. 生成第一版能力画像。<br />
+            3. 之后可以回到「我的能力」，让模型分析你与目标岗位的匹配度。
+          </div>
+          ${latest.exists ? `<div class="callout accent" style="margin-top:14px">你已完成过第 ${latest.version || 1} 次自评，再提交会生成新版本。</div>` : ''}
+          <p class="hint" style="margin-top:14px">如果基础信息还没填完，请先回到上一步。</p>
+        </div>
+      </div>`;
 
     $('#btn-submit-assessment').addEventListener('click', () => guard(async () => {
+      if (!state.me?.basicProfileComplete) {
+        err('请先完善基础信息');
+        await route('onboarding');
+        return;
+      }
       const answers = $$('.scale').map((box) => ({
         no: Number(box.dataset.q),
         value: Number($('input:checked', box).value),
       }));
       await api.submitAssessment({ answers });
+      state.me = await api.me();
       await route('home');
-    }, '自评已完成，你的能力图谱已生成'));
+    }, '自评已完成，你的能力画像已生成'));
   }
 
   /* ---------------------------------------------------------------- 路由 */
@@ -1239,9 +1690,18 @@
     library: viewLibrary,
     settings: viewSettings,
     onboarding: viewOnboarding,
+    assessment: viewAssessment,
   };
 
   async function route(key) {
+    if (studyTimerInterval) {
+      clearInterval(studyTimerInterval);
+      studyTimerInterval = null;
+    }
+    if (pathPollInterval) {
+      clearInterval(pathPollInterval);
+      pathPollInterval = null;
+    }
     const target = ROUTES[key] ? key : 'home';
     state.route = target;
     renderShell();
@@ -1249,7 +1709,7 @@
     try {
       await ROUTES[target]();
     } catch (e) {
-      if (e.status === 401 || e.code === 20001) {
+      if (isSessionExpired(e)) {
         state.me = null;
         renderAuth();
         return;
@@ -1264,6 +1724,17 @@
   }
 
   /* ---------------------------------------------------------------- 启动 */
+  function endStudyTimerOnExit() {
+    if (!state.me) return;
+    try {
+      navigator.sendBeacon('/api/learning/timer/end');
+    } catch (e) {
+      // 页面正在卸载，无法再重试；下次进入时 boot() 会补结算
+    }
+  }
+  window.addEventListener('pagehide', endStudyTimerOnExit);
+  window.addEventListener('beforeunload', endStudyTimerOnExit);
+
   async function boot() {
     try {
       state.me = await api.me();
@@ -1271,7 +1742,11 @@
       state.me = null;
     }
     if (!state.me) { renderAuth(); return; }
-    await route(state.me.profileComplete ? 'home' : 'onboarding');
+    // 上次关闭页面/进程异常退出时可能留下 RUNNING 计时；进入后先按实际时长结算。
+    await api.timerEnd().catch(() => null);
+    if (!state.me.basicProfileComplete) { await route('onboarding'); return; }
+    if (!state.me.assessmentComplete) { await route('assessment'); return; }
+    await route('home');
   }
 
   boot();

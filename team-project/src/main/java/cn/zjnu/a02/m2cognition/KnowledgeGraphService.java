@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import cn.zjnu.a02.common.db.Db;
+import cn.zjnu.a02.common.util.JsonUtils;
 
 /**
  * M2 认知层 —— 职业知识图谱服务（FR-2.1 / FR-2.3，AD-5）。
@@ -30,9 +31,11 @@ public class KnowledgeGraphService {
     private static final int MAX_DEPTH = 3;
 
     private final Db db;
+    private final JsonUtils json;
 
-    public KnowledgeGraphService(Db db) {
+    public KnowledgeGraphService(Db db, JsonUtils json) {
         this.db = db;
+        this.json = json;
     }
 
     // ------------------------------------------------------------------
@@ -40,8 +43,53 @@ public class KnowledgeGraphService {
     // ------------------------------------------------------------------
 
     public List<Map<String, Object>> jobs() {
-        return db.camelList("SELECT id, code, name, attrs_json FROM kg_entity"
+        return jobs(null);
+    }
+
+    /**
+     * 岗位列表：公共岗位 + 当前用户自己填写的「其他」岗位。
+     * 自定义岗位以 attrs_json 的 custom/user_id 标记，不污染其他用户的岗位列表。
+     */
+    public List<Map<String, Object>> jobs(Long userId) {
+        List<Map<String, Object>> rows = db.camelList("SELECT id, code, name, attrs_json FROM kg_entity"
                 + " WHERE type='JOB' AND status='ACTIVE' ORDER BY id");
+        List<Map<String, Object>> visible = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            Map<String, Object> attrs = new LinkedHashMap<>();
+            try {
+                attrs = json.parseMap(row.get("attrsJson") == null ? null : String.valueOf(row.get("attrsJson")));
+            } catch (RuntimeException ignored) {
+                // 历史脏数据按公共岗位处理，不影响列表展示。
+            }
+            if (!Boolean.TRUE.equals(attrs.get("custom"))) {
+                visible.add(row);
+            } else if (userId != null && String.valueOf(userId).equals(String.valueOf(attrs.get("user_id")))) {
+                visible.add(row);
+            }
+        }
+        return visible;
+    }
+
+    /**
+     * 岗位是否对当前用户可见。公共岗位对所有人可见；自定义岗位只对其 user_id 可见。
+     * 用于岗位能力模型、差距分析、匹配度等按 jobId 直接访问的入口，避免越权读取他人自填岗位。
+     */
+    public boolean isJobVisible(long userId, long jobId) {
+        Map<String, Object> row = db.one(
+                "SELECT attrs_json FROM kg_entity WHERE id=? AND type='JOB' AND status='ACTIVE'", jobId);
+        if (row == null) {
+            return false;
+        }
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        try {
+            attrs = json.parseMap(row.get("attrs_json") == null ? null : String.valueOf(row.get("attrs_json")));
+        } catch (RuntimeException ignored) {
+            // 历史脏数据按公共岗位处理。
+        }
+        if (!Boolean.TRUE.equals(attrs.get("custom"))) {
+            return true;
+        }
+        return String.valueOf(userId).equals(String.valueOf(attrs.get("user_id")));
     }
 
     /** 岗位能力模型：岗位所需技能及权重（FR-2.3）。 */

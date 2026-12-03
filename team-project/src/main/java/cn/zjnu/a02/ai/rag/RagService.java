@@ -16,9 +16,13 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import cn.zjnu.a02.ai.AiService;
+import cn.zjnu.a02.ai.prompt.PromptLoader;
+import cn.zjnu.a02.ai.privacy.PiiRedactor;
 import cn.zjnu.a02.common.api.BizException;
 import cn.zjnu.a02.common.api.ErrorCode;
 import cn.zjnu.a02.common.db.Db;
+import cn.zjnu.a02.common.port.AiChatPort.Message;
 
 /**
  * 自建 RAG 管线（FR-7.2，v2.0 §3.3.2）。
@@ -51,6 +55,10 @@ public class RagService {
     private final EmbeddingService embeddingService;
     private final LocalEmbedding localEmbedding;
     private final VectorStore vectorStore;
+    private final AiService aiService;
+    private final RagDecisionService ragDecision;
+    private final PromptLoader prompts;
+    private final PiiRedactor redactor;
     private final int topK;
     private final double minScore;
     private final double minCoverage;
@@ -65,6 +73,10 @@ public class RagService {
                       EmbeddingService embeddingService,
                       LocalEmbedding localEmbedding,
                       VectorStore vectorStore,
+                      AiService aiService,
+                      RagDecisionService ragDecision,
+                      PromptLoader prompts,
+                      PiiRedactor redactor,
                       @Value("${a02.rag.top-k:5}") int topK,
                       @Value("${a02.rag.min-score:0.12}") double minScore,
                       @Value("${a02.rag.min-coverage:0.6}") double minCoverage,
@@ -78,6 +90,10 @@ public class RagService {
         this.embeddingService = embeddingService;
         this.localEmbedding = localEmbedding;
         this.vectorStore = vectorStore;
+        this.aiService = aiService;
+        this.ragDecision = ragDecision;
+        this.prompts = prompts;
+        this.redactor = redactor;
         this.topK = Math.max(1, topK);
         this.minScore = minScore;
         this.minCoverage = minCoverage;
@@ -107,7 +123,8 @@ public class RagService {
      */
     public record AskResult(boolean refused, String answer, String answerer,
                             List<Citation> citations, double topScore, double coverage, int hitCount,
-                            long latencyMs, String retriever, String note) {
+                            long latencyMs, String retriever, String note,
+                            boolean useRag, String decisionReason) {
     }
 
     public record IngestReport(int docs, int chunks, long elapsedMs, List<String> details) {
@@ -267,8 +284,26 @@ public class RagService {
         float[] queryVector = embeddingService.embed(query);
         // 混合检索：先放大候选集，再用「向量名次 + 关键词名次」的 RRF 融合重排。
         // 只重排不扩召回——候选之外的内容关键词也救不回来，所以候选系数默认 4。
-        int candidateK = hybridEnabled ? Math.max(k * candidateFactor, 20) : k;
+        int candidateK = hybridEnabled ? Math.max(k * candidateFactor, 80) : k;
         List<VectorStore.ChunkHit> raw = vectorStore.search(queryVector, candidateK);
+
+        // 人工维护的岗位 JD 是项目内的权威口径：在外部 O*NET/ESCO 资料扩充后，
+        // 给 KB_JD_* 一个很小的权威加分，避免通用外部片段把项目自有的岗位要求挤出 Top-K。
+        // 加分只用于排序，不改变余弦阈值与拒答判据；外部资料仍可凭更高相关度胜出。
+        if (!raw.isEmpty()) {
+            List<VectorStore.ChunkHit> boosted = new ArrayList<>(raw.size());
+            for (VectorStore.ChunkHit hit : raw) {
+                if (hit.docCode() != null && hit.docCode().startsWith("KB_")) {
+                    double boost = 0.2 + curatedDomainBoost(query, hit.docCode());
+                    boosted.add(new VectorStore.ChunkHit(hit.chunkId(), hit.docId(), hit.docCode(),
+                            hit.docTitle(), hit.chunkNo(), hit.content(), hit.source(), hit.category(),
+                            Math.min(1.0, hit.score() + boost)));
+                } else {
+                    boosted.add(hit);
+                }
+            }
+            raw = boosted;
+        }
 
         if (hybridEnabled && raw.size() > 1) {
             // 先按余弦阈值过滤：避免「关键词命中但语义完全无关」的片段被抬进结果，
@@ -312,6 +347,11 @@ public class RagService {
      */
     public AskResult ask(Long userId, String question) {
         long start = System.currentTimeMillis();
+        RagDecisionService.Decision decision = ragDecision.decide(userId, question, "library");
+        if (!decision.useRag()) {
+            return directAnswer(userId, question, decision, start);
+        }
+
         List<SearchHit> hits = search(userId, question, topK);
         double topScore = hits.isEmpty() ? 0 : hits.get(0).score();
         double coverage = coverage(question, hits);
@@ -334,14 +374,102 @@ public class RagService {
                     topScore, round2(coverage), hits.size(),
                     System.currentTimeMillis() - start,
                     vectorStore.describe(),
-                    "拒答依据：" + reason + "。系统按防幻觉策略拒答，建议换一个更具体的问法，或补充知识库资料。");
+                    "拒答依据：" + reason + "。系统按防幻觉策略拒答，建议换一个更具体的问法，或补充知识库资料。",
+                    true, decision.reason());
         }
 
         List<Citation> citations = buildCitations(hits);
+
+        // ② 有真实模型时，用检索片段生成口语化回答；模型不可用/降级时回退抽取式，
+        //    绝不把「没有片段依据」的 Mock 对话当成 RAG 答案。
+        if ("openai".equals(aiService.provider())) {
+            AiService.ChatResultView generated = llmAnswer(userId, question, hits);
+            if (generated != null && "openai".equals(generated.provider()) && !generated.degraded()) {
+                String answer = generated.content() == null ? "" : generated.content().strip();
+                if (!answer.isEmpty()) {
+                    boolean llmRefused = looksLikeRefusal(answer);
+                    return new AskResult(llmRefused, answer, "llm",
+                            llmRefused ? List.of() : citations,
+                            topScore, round2(coverage), hits.size(),
+                            System.currentTimeMillis() - start, vectorStore.describe(),
+                            llmRefused
+                                    ? "模型判断检索片段不足以回答，已按防幻觉策略拒答。"
+                                    : "回答由真实模型基于检索片段生成，引用来源可逐条核对。",
+                            true, decision.reason());
+                }
+            }
+        }
+
         String answer = extractiveAnswer(question, hits);
         return new AskResult(false, answer, "extractive", citations, topScore, round2(coverage),
                 hits.size(), System.currentTimeMillis() - start, vectorStore.describe(),
-                "回答由检索片段**直接摘录**生成（未经模型改写），可逐条核对引用来源。");
+                "回答由检索片段**直接摘录**生成（未经模型改写），可逐条核对引用来源。",
+                true, decision.reason());
+    }
+
+    /** 模型判断「不需要查资料」时的直接回答；没有真实模型就诚实说明离线限制。 */
+    private AskResult directAnswer(Long userId, String question, RagDecisionService.Decision decision,
+                                   long start) {
+        if ("openai".equals(aiService.provider())) {
+            try {
+                String systemPrompt = prompts.get("persona")
+                        + "\n\n【本轮没有检索知识库】这是闲聊/方法类问题，直接口语化回答；"
+                        + "不要编造具体岗位要求、课程名、政策条款或薪资数字。";
+                AiService.ChatResultView generated = aiService.chat("persona", userId, Map.of(),
+                        List.of(Message.user(redactor.redactText(question))), systemPrompt);
+                if (generated != null && "openai".equals(generated.provider()) && !generated.degraded()
+                        && generated.content() != null && !generated.content().isBlank()) {
+                    return new AskResult(false, generated.content().strip(), "llm-direct", List.of(),
+                            0, 0, 0, System.currentTimeMillis() - start, "none",
+                            "模型判断这个问题不需要查知识库，直接回答。", false, decision.reason());
+                }
+            } catch (Exception e) {
+                log.warn("直接回答失败，回退离线提示：{}", e.getMessage());
+            }
+        }
+        return new AskResult(false,
+                "这个问题不需要查资料，我可以直接陪你聊。不过当前是离线演示模式，"
+                        + "换成真实模型后我会结合你的情况口语化地回答。",
+                "direct-offline", List.of(), 0, 0, 0,
+                System.currentTimeMillis() - start, "none",
+                "模型判断不需要检索；离线模式只给提示，不编造事实。", false, decision.reason());
+    }
+
+    /** 用真实模型基于片段生成口语化回答；失败返回 null，由调用方回退抽取式。 */
+    private AiService.ChatResultView llmAnswer(Long userId, String question, List<SearchHit> hits) {
+        try {
+            String systemPrompt = prompts.get("rag_answer") + "\n\n【检索片段】\n" + snippetBlock(hits);
+            List<Message> messages = List.of(Message.user(redactor.redactText(question)));
+            return aiService.chat("rag_answer", userId, Map.of(), messages, systemPrompt);
+        } catch (Exception e) {
+            log.warn("RAG 生成失败，回退抽取式回答：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    private String snippetBlock(List<SearchHit> hits) {
+        StringBuilder block = new StringBuilder();
+        for (int i = 0; i < hits.size(); i++) {
+            SearchHit hit = hits.get(i);
+            block.append('[').append(i + 1).append("] ")
+                    .append(hit.docTitle()).append('（').append(hit.source()).append("）：")
+                    .append(clip(redactor.redactText(hit.content()), 300))
+                    .append('\n');
+        }
+        return block.toString();
+    }
+
+    private boolean looksLikeRefusal(String answer) {
+        return answer.contains("暂无相关信息") || answer.contains("没有找到")
+                || answer.contains("没有相关资料") || answer.contains("资料里没看到");
+    }
+
+    private static String clip(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String value = text.strip();
+        return value.length() <= max ? value : value.substring(0, max) + "…";
     }
 
     /**
@@ -499,6 +627,52 @@ public class RagService {
         return Math.round(value * 100) / 100.0;
     }
 
+    /**
+     * 人工维护语料的领域权威加分。
+     *
+     * <p>外部 O*NET/ESCO 片段覆盖面更广，但项目自有的人工 JD/政策/伦理文档才是
+     * 本系统对外承诺的口径；当问题明确指向某个领域时，让对应的人工文档优先进入
+     * Top-K。加分只影响排序，不改变余弦阈值与拒答判据。
+     */
+    private static double curatedDomainBoost(String query, String code) {
+        if (query == null || code == null) {
+            return 0;
+        }
+        String q = query.toLowerCase();
+        if (code.equals("KB_JD_JAVA") && containsAny(q,
+                "后端", "java", "接口", "幂等", "数据库", "并发", "jvm", "spring", "mysql", "redis", "缓存")) {
+            return 0.2;
+        }
+        if (code.equals("KB_JD_DATA") && containsAny(q,
+                "数据", "分析师", "pandas", "numpy", "统计", "指标", "报表", "图表", "可视化", "sql")) {
+            return 0.2;
+        }
+        if (code.equals("KB_JD_AI") && containsAny(q,
+                "ai", "人工智能", "算法", "模型", "rag", "检索", "大模型", "机器学习", "深度学习", "生成")) {
+            return 0.2;
+        }
+        if (code.equals("KB_ETHICS") && containsAny(q,
+                "伦理", "隐私", "标识", "合规", "个人信息", "版权", "深度合成")) {
+            return 0.2;
+        }
+        if (code.equals("KB_POLICY") && containsAny(q, "政策", "法规", "办法", "规划", "政府")) {
+            return 0.2;
+        }
+        if (code.equals("KB_TREND") && containsAny(q, "趋势", "需求", "行业", "2026")) {
+            return 0.2;
+        }
+        return 0;
+    }
+
+    private static boolean containsAny(String text, String... needles) {
+        for (String needle : needles) {
+            if (text.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 清洗 markdown 标记与多余空白，只保留正文。 */
     private static String cleanSentence(String raw) {
         return raw.replaceAll("^#+\\s*", "")
@@ -554,7 +728,11 @@ public class RagService {
         result.put("retrievals", db.count("SELECT COUNT(*) FROM kb_retrieval_log"));
         result.put("refusals", db.count("SELECT COUNT(*) FROM kb_retrieval_log WHERE refused=1"));
         result.put("avgTopScore", db.one("SELECT ROUND(AVG(top_score),4) AS v FROM kb_retrieval_log"));
-        result.put("docs", db.camelList("SELECT code, title, source, category, chunk_count FROM kb_doc_ref ORDER BY id"));
+        result.put("docs", db.camelList("SELECT code, title, source, category, job_code, skill_codes,"
+                + " source_url, author, retrieved_at, license, chunk_count FROM kb_doc_ref ORDER BY id"));
+        result.put("jobCounts", db.camelList("SELECT job_code, COUNT(*) AS docs,"
+                + " COALESCE(SUM(chunk_count),0) AS chunks FROM kb_doc_ref"
+                + " WHERE job_code IS NOT NULL GROUP BY job_code ORDER BY job_code"));
         return result;
     }
 }

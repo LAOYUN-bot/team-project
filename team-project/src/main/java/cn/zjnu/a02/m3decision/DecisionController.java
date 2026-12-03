@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import cn.zjnu.a02.common.api.ApiResponse;
+import cn.zjnu.a02.common.api.BizException;
+import cn.zjnu.a02.common.api.ErrorCode;
 import cn.zjnu.a02.common.util.JsonUtils;
 import cn.zjnu.a02.m1perception.PerceptionService;
 import cn.zjnu.a02.platform.security.AuthContext;
@@ -42,6 +44,7 @@ public class DecisionController {
     private final CareerPathService careerPathService;
     private final MatchService matchService;
     private final PerceptionService perception;
+    private final PathGenerationService pathGenerationService;
     private final JsonUtils json;
     private final ExecutorService executor = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "a02-sse");
@@ -50,11 +53,13 @@ public class DecisionController {
     });
 
     public DecisionController(RadarService radarService, CareerPathService careerPathService,
-                              MatchService matchService, PerceptionService perception, JsonUtils json) {
+                              MatchService matchService, PerceptionService perception,
+                              PathGenerationService pathGenerationService, JsonUtils json) {
         this.radarService = radarService;
         this.careerPathService = careerPathService;
         this.matchService = matchService;
         this.perception = perception;
+        this.pathGenerationService = pathGenerationService;
         this.json = json;
     }
 
@@ -126,32 +131,43 @@ public class DecisionController {
     // ------------------------------------------------------------------
 
     /**
-     * 生成 3–5 年路径（SSE 流式）。
+     * 按用户填写的目标时间（月）生成职业路径（SSE 流式）。
      *
-     * <p>采用 SSE 的原因（NFR-1）：长任务需要让用户看到「正在分析 → 正在生成 → 校验 → 完成」，
-     * 而不是一个转圈等待。前端用 {@code fetch + ReadableStream} 解析（EventSource 无法带 Authorization 头）。
+     * <p>采用 SSE 的原因（NFR-1）：长任务需要让用户看到「正在分析 → 正在判断可行性 → 正在生成 → 校验 → 完成」。
      */
     @PostMapping(value = "/career/path/generate", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter generatePath(@RequestBody(required = false) PathRequest request) {
         long userId = AuthContext.userId();
-        Integer horizonYears = request == null ? null : request.horizonYears();
+        Integer targetMonths = request == null ? null : request.targetMonths();
         boolean chaos = request != null && Boolean.TRUE.equals(request.chaos());
+        Long generationId = pathGenerationService.begin(userId, targetMonths);
+        if (generationId == null) {
+            throw new BizException(ErrorCode.INVALID_ARGUMENT, "职业路径正在生成，请稍候再试");
+        }
         SseEmitter emitter = new SseEmitter(120_000L);
 
         executor.submit(() -> {
             long start = System.currentTimeMillis();
+            boolean generated = false;
             try {
                 emit(emitter, "progress", Map.of("step", "ANALYZE", "percent", 10,
                         "text", "正在读取你的能力画像与差距分析…"));
                 Thread.sleep(120L);
-                emit(emitter, "progress", Map.of("step", "PROMPT", "percent", 25,
-                        "text", "已装载提示词 path_v4，temperature=0.3（求稳定输出）"));
+                emit(emitter, "progress", Map.of("step", "FEASIBILITY", "percent", 25,
+                        "text", "正在判断你填写的目标时间是否可行…"));
                 Thread.sleep(80L);
-                emit(emitter, "progress", Map.of("step", "GENERATE", "percent", 45,
-                        "text", "正在生成阶段化路径…"));
 
-                Map<String, Object> result = careerPathService.generate(userId, horizonYears, chaos);
+                Map<String, Object> result = careerPathService.generate(userId, targetMonths, chaos);
+                Object pathId = result.get("pathId");
+                if (pathId instanceof Number n) {
+                    pathGenerationService.succeed(generationId, n.longValue());
+                    generated = true;
+                } else {
+                    pathGenerationService.fail(generationId, "路径已生成但未返回 pathId");
+                }
 
+                emit(emitter, "progress", Map.of("step", "GENERATE", "percent", 70,
+                        "text", "目标时间可行，已生成阶段化路径"));
                 emit(emitter, "progress", Map.of("step", "VALIDATE", "percent", 80,
                         "text", "正在执行 JSON Schema 校验与业务规则二次校验（阶段数 ≥4、每阶段须有产出物）"));
                 emit(emitter, "progress", Map.of("step", "PERSIST", "percent", 92,
@@ -163,6 +179,9 @@ public class DecisionController {
                 emitter.complete();
             } catch (Exception e) {
                 log.warn("路径生成失败 userId={} err={}", userId, e.getMessage());
+                if (!generated) {
+                    pathGenerationService.fail(generationId, e.getMessage());
+                }
                 try {
                     emit(emitter, "error", Map.of("message",
                             e.getMessage() == null ? "生成失败，请稍后重试" : e.getMessage()));
@@ -178,6 +197,11 @@ public class DecisionController {
     @GetMapping("/career/path")
     public ApiResponse<Map<String, Object>> getPath() {
         return ApiResponse.ok(careerPathService.getPath(AuthContext.userId()));
+    }
+
+    @GetMapping("/career/path/status")
+    public ApiResponse<Map<String, Object>> pathStatus() {
+        return ApiResponse.ok(pathGenerationService.status(AuthContext.userId()));
     }
 
     @GetMapping("/career/path/history")
@@ -221,13 +245,46 @@ public class DecisionController {
             throw new cn.zjnu.a02.common.api.BizException(
                     cn.zjnu.a02.common.api.ErrorCode.PROFILE_INCOMPLETE, "请先设置目标岗位");
         }
-        return ApiResponse.ok(matchService.match(userId, target));
+        Map<String, Object> latest = matchService.latest(userId, target);
+        if (latest != null) {
+            latest.put("ready", true);
+            return ApiResponse.ok(latest);
+        }
+        Map<String, Object> pending = new LinkedHashMap<>();
+        pending.put("ready", false);
+        pending.put("jobId", target);
+        Map<String, Object> profileView = perception.getProfile(userId);
+        Object profileObj = profileView.get("profile");
+        String targetJobName = "";
+        if (profileObj instanceof Map<?, ?> profile) {
+            Object name = profile.get("targetJobName");
+            if (name != null) {
+                targetJobName = String.valueOf(name);
+            }
+        }
+        pending.put("jobName", targetJobName);
+        pending.put("message", "点击“生成匹配分析”，由 AI 给出匹配度与依据");
+        return ApiResponse.ok(pending);
+    }
+
+    /** 显式生成一次匹配分析；只有完成基础信息 + 测评才允许。 */
+    @PostMapping("/career/match/analyze")
+    public ApiResponse<Map<String, Object>> analyzeMatch(@RequestParam(required = false) Long jobId) {
+        long userId = AuthContext.userId();
+        Long target = jobId != null ? jobId : perception.targetJobId(userId);
+        if (target == null) {
+            throw new cn.zjnu.a02.common.api.BizException(
+                    cn.zjnu.a02.common.api.ErrorCode.PROFILE_INCOMPLETE, "请先设置目标岗位");
+        }
+        Map<String, Object> result = matchService.match(userId, target);
+        result.put("ready", true);
+        return ApiResponse.ok(result);
     }
 
     private void emit(SseEmitter emitter, String event, Map<String, Object> payload) throws Exception {
         emitter.send(SseEmitter.event().name(event).data(json.stringify(payload)));
     }
 
-    public record PathRequest(Integer horizonYears, Boolean chaos) {
+    public record PathRequest(Integer targetMonths, Boolean chaos) {
     }
 }

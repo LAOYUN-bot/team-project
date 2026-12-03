@@ -8,7 +8,13 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
+import cn.zjnu.a02.ai.AiService;
+import cn.zjnu.a02.common.api.BizException;
+import cn.zjnu.a02.common.api.ErrorCode;
+import cn.zjnu.a02.common.db.Db;
 import cn.zjnu.a02.common.port.RadarQueryPort;
+import cn.zjnu.a02.common.util.JsonUtils;
+import cn.zjnu.a02.m1perception.PerceptionService;
 import cn.zjnu.a02.m2cognition.CognitionService;
 import cn.zjnu.a02.m2cognition.KnowledgeGraphService;
 
@@ -29,21 +35,128 @@ public class MatchService {
 
     private final KnowledgeGraphService graph;
     private final RadarQueryPort radarQuery;
-    private final CognitionService cognition;
+    private final PerceptionService perception;
+    private final AiService aiService;
+    private final Db db;
+    private final JsonUtils json;
 
-    public MatchService(KnowledgeGraphService graph, RadarQueryPort radarQuery, CognitionService cognition) {
+    public MatchService(KnowledgeGraphService graph, RadarQueryPort radarQuery,
+                        PerceptionService perception, AiService aiService, Db db, JsonUtils json) {
         this.graph = graph;
         this.radarQuery = radarQuery;
-        this.cognition = cognition;
+        this.perception = perception;
+        this.aiService = aiService;
+        this.db = db;
+        this.json = json;
     }
 
+    /**
+     * 由大模型基于「已完成的测评雷达 + 岗位能力要求」给出匹配分析。
+     *
+     * <p>算法贡献值只作为可解释证据交给模型，不再直接作为展示分数；
+     * 未完成基础信息或测评时直接拒绝，避免出现 55 之类的可猜默认值。
+     */
     public Map<String, Object> match(long userId, long jobId) {
-        Map<String, Object> gap = cognition.computeGap(userId, jobId);
-        @SuppressWarnings("unchecked")
-        List<Map<String, Object>> items = (List<Map<String, Object>>) gap.get("items");
+        if (!perception.isBasicProfileComplete(userId)) {
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "请先补全基础信息并选择目标岗位");
+        }
+        if (!perception.isAssessmentComplete(userId)) {
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "请先完成能力测评，再生成岗位匹配分析");
+        }
+        if (!graph.isJobVisible(userId, jobId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "岗位不存在或无权访问");
+        }
+        if (graph.competencyModel(jobId).isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND,
+                    "该岗位尚未配置能力模型，请管理员补充岗位能力要求后重试");
+        }
         Map<String, Double> radar = radarQuery.latestScores(userId);
+        if (radar == null || radar.isEmpty()) {
+            throw new BizException(ErrorCode.NO_RADAR);
+        }
 
-        // 用完整能力模型计算（差距只取 Top-N，但匹配度必须基于全部要求项）
+        Map<String, Object> matter = buildContributions(jobId, radar);
+        String jobName = String.valueOf(graph.entity(jobId).getOrDefault("name", ""));
+        Map<String, Object> aiContext = new LinkedHashMap<>();
+        aiContext.put("targetJobName", jobName);
+        aiContext.put("userProfile", perception.userContext(userId));
+        aiContext.put("radar", radar);
+        aiContext.put("dimensionContributions", matter.get("dimensionContributions"));
+        aiContext.put("topContributions", matter.get("topContributions"));
+        aiContext.put("weakContributions", matter.get("weakContributions"));
+
+        var structured = aiService.structured("match", userId, aiContext, null);
+        if (structured.degraded()) {
+            throw new BizException(ErrorCode.AI_UNAVAILABLE, "模型匹配分析失败，请检查模型配置后重试");
+        }
+        Map<String, Object> data = structured.data();
+        double score = toDouble(data.get("score"), -1);
+        if (score < 0 || score > 100) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID, "模型未返回有效匹配分");
+        }
+        String level = data.get("level") instanceof String s && !s.isBlank() ? s : levelOf(score);
+        String summary = data.get("summary") instanceof String s && !s.isBlank() ? s : "";
+        @SuppressWarnings("unchecked")
+        List<Object> evidence = data.get("evidence") instanceof List<?> list
+                ? new ArrayList<>(list) : List.of();
+        if (evidence.isEmpty()) {
+            throw new BizException(ErrorCode.AI_OUTPUT_INVALID, "模型未返回匹配依据");
+        }
+
+        int radarVersion = radarQuery.latestVersion(userId);
+        Map<String, Object> evidencePayload = new LinkedHashMap<>(matter);
+        evidencePayload.put("evidence", evidence);
+        long resultId = db.insert("INSERT INTO match_result(user_id, job_id, radar_version, score, level,"
+                        + " summary, evidence_json, provider, model, prompt_version) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                userId, jobId, radarVersion, round(score), level, summary,
+                json.stringify(evidencePayload), structured.provider(), structured.model(), structured.promptVersion());
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("resultId", resultId);
+        result.put("jobId", jobId);
+        result.put("jobName", jobName);
+        result.put("matchRate", round(score));
+        result.put("level", level);
+        result.put("summary", summary);
+        result.put("evidence", evidence);
+        result.put("radarVersion", radarVersion);
+        result.put("dimensionContributions", matter.get("dimensionContributions"));
+        result.put("topContributions", matter.get("topContributions"));
+        result.put("weakContributions", matter.get("weakContributions"));
+        result.put("provider", structured.provider());
+        result.put("model", structured.model());
+        result.put("createdAt", java.time.LocalDateTime.now().toString());
+        return result;
+    }
+
+    /** 读取最近一次匹配结果；没有则返回 null，不用默认分。 */
+    public Map<String, Object> latest(long userId, long jobId) {
+        Map<String, Object> row = db.one("SELECT id, score, level, summary, evidence_json, provider, model,"
+                + " prompt_version, created_at FROM match_result WHERE user_id=? AND job_id=?"
+                + " ORDER BY id DESC LIMIT 1", userId, jobId);
+        if (row == null) {
+            return null;
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        Map<String, Object> payload = parsePayload(row.get("evidence_json"));
+        result.put("resultId", row.get("id"));
+        result.put("jobId", jobId);
+        result.put("jobName", String.valueOf(graph.entity(jobId).getOrDefault("name", "")));
+        result.put("matchRate", toDouble(row.get("score"), 0));
+        result.put("level", row.get("level"));
+        result.put("summary", row.get("summary"));
+        result.put("evidence", payload.getOrDefault("evidence", List.of()));
+        result.put("dimensionContributions", payload.getOrDefault("dimensionContributions", List.of()));
+        result.put("topContributions", payload.getOrDefault("topContributions", List.of()));
+        result.put("weakContributions", payload.getOrDefault("weakContributions", List.of()));
+        result.put("provider", row.get("provider"));
+        result.put("model", row.get("model"));
+        result.put("promptVersion", row.get("prompt_version"));
+        result.put("createdAt", row.get("created_at"));
+        return result;
+    }
+
+    private Map<String, Object> buildContributions(long jobId, Map<String, Double> radar) {
         List<Map<String, Object>> model = graph.competencyModel(jobId);
         List<Map<String, Object>> contributions = new ArrayList<>();
         Map<String, double[]> byDimension = new LinkedHashMap<>();
@@ -53,10 +166,13 @@ public class MatchService {
         for (Map<String, Object> row : model) {
             double weight = toDouble(row.get("weight"), 1);
             double require = weight * 20;
-            // 与差距分析使用同一套「技能 → 能力维度」映射，保证两个接口口径一致
             String dimension = CognitionService.SkillDimensionMapper.dimensionOf(
                     String.valueOf(row.get("skillCode")));
-            double capability = radar.getOrDefault(dimension, 55.0);
+            Double capabilityValue = radar.get(dimension);
+            if (capabilityValue == null) {
+                throw new BizException(ErrorCode.NO_RADAR, "测评结果缺少维度：" + dimension);
+            }
+            double capability = capabilityValue;
             double contribution = require * capability / 100.0;
 
             sumRequire += require;
@@ -87,31 +203,45 @@ public class MatchService {
             item.put("dimensionLabel", CognitionService.SkillDimensionMapper.labelOf(dim));
             item.put("requireSum", round(agg[0]));
             item.put("contributionSum", round(agg[1]));
-            item.put("radarScore", round(radar.getOrDefault(dim, 55.0)));
+            item.put("radarScore", round(radar.getOrDefault(dim, 0.0)));
             item.put("share", agg[0] == 0 ? 0 : round(agg[1] / agg[0] * 100));
             dimensionContributions.add(item);
         });
         dimensionContributions.sort(Comparator.comparingDouble(
                 (Map<String, Object> m) -> toDouble(m.get("requireSum"), 0)).reversed());
 
-        double matchRate = sumRequire == 0 ? 0 : round(sumContribution / sumRequire * 100);
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("jobId", jobId);
-        result.put("jobName", graph.entity(jobId).getOrDefault("name", ""));
-        result.put("matchRate", matchRate);
-        result.put("level", matchRate >= 80 ? "高度匹配" : matchRate >= 65 ? "较匹配"
-                : matchRate >= 50 ? "部分匹配" : "差距较大");
-        result.put("radarVersion", radarQuery.latestVersion(userId));
-        result.put("dimensionContributions", dimensionContributions);
-        result.put("topContributions", contributions.subList(0, Math.min(8, contributions.size())));
-        result.put("weakContributions", contributions.subList(Math.max(0, contributions.size() - 5),
+        Map<String, Object> matter = new LinkedHashMap<>();
+        matter.put("dimensionContributions", dimensionContributions);
+        matter.put("topContributions", contributions.subList(0, Math.min(8, contributions.size())));
+        matter.put("weakContributions", contributions.subList(Math.max(0, contributions.size() - 5),
                 contributions.size()));
-        result.put("explain", Map.of(
-                "formula", "matchRate = 100 × Σ(权重×20 × 能力分值/100) / Σ(权重×20)",
-                "note", "逐项贡献值已完整回传，可解释每一项对匹配度的影响",
-                "disclaimer", "匹配度仅基于你填写的画像与本系统知识图谱计算，不代表企业录用判断。"));
-        return result;
+        matter.put("algorithmRate", sumRequire == 0 ? 0 : round(sumContribution / sumRequire * 100));
+        return matter;
+    }
+
+    private Map<String, Object> parsePayload(Object raw) {
+        if (raw == null) {
+            return Map.of();
+        }
+        try {
+            Object parsed = json.parse(String.valueOf(raw), Object.class);
+            if (parsed instanceof Map<?, ?> map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> typed = (Map<String, Object>) map;
+                return typed;
+            }
+            if (parsed instanceof List<?> list) {
+                return Map.of("evidence", list);
+            }
+        } catch (RuntimeException e) {
+            // 旧数据或损坏数据按无依据处理
+        }
+        return Map.of();
+    }
+
+    private static String levelOf(double score) {
+        return score >= 80 ? "高度匹配" : score >= 65 ? "较匹配"
+                : score >= 50 ? "部分匹配" : "差距较大";
     }
 
     private static double toDouble(Object value, double defaultValue) {

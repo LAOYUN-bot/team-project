@@ -168,6 +168,12 @@ CREATE TABLE IF NOT EXISTS kb_doc_ref (
   title       VARCHAR(200) NOT NULL,
   source      VARCHAR(200) NOT NULL,
   category    VARCHAR(32),
+  job_code    VARCHAR(32),                       -- 关联岗位（JOB code），可为空
+  skill_codes VARCHAR(500),                      -- 逗号分隔的技能 code，可为空
+  source_url  VARCHAR(500),                      -- 原始资料 URL
+  author      VARCHAR(200),                      -- 作者/发布机构
+  retrieved_at VARCHAR(32),                      -- 获取日期（YYYY-MM-DD）
+  license     VARCHAR(100),                      -- 许可协议
   chunk_count INT NOT NULL DEFAULT 0,
   updated_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -261,10 +267,23 @@ CREATE TABLE IF NOT EXISTS career_path (
   user_id       BIGINT    NOT NULL,
   target_job_id BIGINT,
   horizon_years INT       NOT NULL DEFAULT 4,
+  target_months INT,
   status        VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
   prompt_version VARCHAR(24),
   degraded      TINYINT   NOT NULL DEFAULT 0,
   created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS path_generation (
+  id            BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id       BIGINT      NOT NULL,
+  target_job_id BIGINT,
+  target_months INT,
+  status        VARCHAR(16) NOT NULL DEFAULT 'RUNNING', -- RUNNING / SUCCEEDED / FAILED
+  path_id       BIGINT,
+  error         VARCHAR(500),
+  started_at    TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at   TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS path_stage (
@@ -278,6 +297,22 @@ CREATE TABLE IF NOT EXISTS path_stage (
   skills      VARCHAR(512),
   outputs     VARCHAR(512),
   status      VARCHAR(16) NOT NULL DEFAULT 'PLANNED'
+);
+
+-- 匹配度：只保存模型给出的最终结果与依据；画像/岗位变化后由查询侧判定 stale
+CREATE TABLE IF NOT EXISTS match_result (
+  id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id        BIGINT       NOT NULL,
+  job_id         BIGINT       NOT NULL,
+  radar_version  INT          NOT NULL,
+  score          DECIMAL(5,1) NOT NULL,
+  level          VARCHAR(16)  NOT NULL,
+  summary        VARCHAR(1000),
+  evidence_json  CLOB         NOT NULL,
+  provider       VARCHAR(32),
+  model          VARCHAR(64),
+  prompt_version VARCHAR(24),
+  created_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS gap_analysis (
@@ -349,6 +384,15 @@ CREATE TABLE IF NOT EXISTS task_checkin (
   minutes      INT       NOT NULL DEFAULT 0,
   note         VARCHAR(255),
   CONSTRAINT uk_checkin UNIQUE (user_id, checkin_date)
+);
+
+CREATE TABLE IF NOT EXISTS study_timer (
+  id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id    BIGINT      NOT NULL,
+  started_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ended_at   TIMESTAMP,
+  minutes    INT,
+  status     VARCHAR(16) NOT NULL DEFAULT 'RUNNING' -- RUNNING / ENDED
 );
 
 CREATE TABLE IF NOT EXISTS simulation_scenario (
@@ -510,6 +554,7 @@ CREATE TABLE IF NOT EXISTS data_erasure_request (
 CREATE INDEX IF NOT EXISTS idx_radar_user        ON competency_radar(user_id, version);
 CREATE INDEX IF NOT EXISTS idx_rdscore_radar     ON radar_dimension_score(radar_id);
 CREATE INDEX IF NOT EXISTS idx_path_user         ON career_path(user_id);
+CREATE INDEX IF NOT EXISTS idx_pathgen_user      ON path_generation(user_id, id);
 CREATE INDEX IF NOT EXISTS idx_stage_path        ON path_stage(path_id, seq);
 CREATE INDEX IF NOT EXISTS idx_unit_stage        ON learning_unit(stage_id, seq);
 CREATE INDEX IF NOT EXISTS idx_task_user         ON learning_task(user_id, status);

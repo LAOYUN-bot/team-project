@@ -19,6 +19,8 @@ import cn.zjnu.a02.m1perception.entity.User;
 import cn.zjnu.a02.m1perception.entity.UserProfile;
 import cn.zjnu.a02.m1perception.mapper.UserMapper;
 import cn.zjnu.a02.m1perception.mapper.UserProfileMapper;
+import cn.zjnu.a02.m2cognition.JobCompetencyService;
+import cn.zjnu.a02.m2cognition.KnowledgeGraphService;
 import cn.zjnu.a02.platform.audit.AuditService;
 import cn.zjnu.a02.platform.security.JwtService;
 
@@ -71,12 +73,15 @@ public class PerceptionService {
     private final ApplicationEventPublisher publisher;
     private final JsonUtils json;
     private final cn.zjnu.a02.ai.AiService aiService;
+    private final KnowledgeGraphService graph;
+    private final JobCompetencyService jobCompetency;
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(10);
 
     public PerceptionService(Db db, UserMapper userMapper, UserProfileMapper userProfileMapper,
                              JwtService jwtService, AuditService audit,
                              ApplicationEventPublisher publisher, JsonUtils json,
-                             cn.zjnu.a02.ai.AiService aiService) {
+                             cn.zjnu.a02.ai.AiService aiService,
+                             KnowledgeGraphService graph, JobCompetencyService jobCompetency) {
         this.db = db;
         this.userMapper = userMapper;
         this.userProfileMapper = userProfileMapper;
@@ -85,6 +90,8 @@ public class PerceptionService {
         this.publisher = publisher;
         this.json = json;
         this.aiService = aiService;
+        this.graph = graph;
+        this.jobCompetency = jobCompetency;
     }
 
     private static Map<String, Object> question(int no, String dim, String text) {
@@ -113,6 +120,8 @@ public class PerceptionService {
         long userId = user.getId();
 
         db.update("INSERT INTO user_consent(user_id, privacy_agreed, ai_notice_agreed) VALUES (?,0,0)", userId);
+        // 注册即建立画像主记录，后续测评/路径/计时都可以直接按 user_id 关联。
+        db.update("INSERT INTO user_profile(user_id, work_years, weekly_hours) VALUES (?,0,8)", userId);
         audit.record(userId, "REGISTER", "sys_user#" + userId, "新用户注册");
         return Map.of("userId", userId, "username", username,
                 "token", jwtService.issue(userId, username, "USER"));
@@ -159,14 +168,45 @@ public class PerceptionService {
         if (input.education() == null || input.education().isBlank()) {
             throw new BizException(ErrorCode.MISSING_FIELD, "学历为必填项");
         }
-        if (input.targetJobId() == null) {
-            throw new BizException(ErrorCode.MISSING_FIELD, "目标岗位为必填项");
-        }
         if (input.weeklyHours() == null || input.weeklyHours() < 1 || input.weeklyHours() > 60) {
             throw new BizException(ErrorCode.INVALID_ARGUMENT, "每周可用学习时长需在 1-60 小时之间");
         }
+        UserProfile previous = userProfileMapper.selectByUserId(userId);
+        Long oldJobId = previous == null ? null : previous.getTargetJobId();
+        Map<String, Object> activePath = db.one("SELECT id, target_months, horizon_years FROM career_path"
+                + " WHERE user_id=? AND status='ACTIVE' ORDER BY id DESC LIMIT 1", userId);
+        Integer previousMonths = null;
+        if (activePath != null) {
+            previousMonths = activePath.get("target_months") == null
+                    ? (activePath.get("horizon_years") == null ? null
+                    : ((Number) activePath.get("horizon_years")).intValue() * 12)
+                    : ((Number) activePath.get("target_months")).intValue();
+        }
+
+        boolean customJob = input.targetJobId() == null;
+        String customDomain = input.targetJobDomain() == null || input.targetJobDomain().isBlank()
+                ? "其他" : input.targetJobDomain().trim();
+        long targetJobId = customJob
+                ? resolveCustomJob(userId, input.targetJobName(), customDomain)
+                : input.targetJobId();
+        boolean jobChanged = oldJobId != null && oldJobId != targetJobId;
+        if (jobChanged && activePath != null) {
+            // 旧路径、旧单元/资源/任务必须一起失效，否则学习计划会继续展示上一个岗位的内容。
+            db.update("UPDATE career_path SET status='SUPERSEDED' WHERE user_id=? AND status='ACTIVE'", userId);
+            db.update("DELETE FROM resource_recommendation WHERE unit_id IN"
+                    + " (SELECT id FROM learning_unit WHERE user_id=?)", userId);
+            db.update("DELETE FROM learning_unit WHERE user_id=?", userId);
+            db.update("DELETE FROM learning_task WHERE user_id=?", userId);
+        }
+        if (!graph.isJobVisible(userId, targetJobId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "目标岗位不存在或无权访问");
+        }
+        if (customJob) {
+            // 自定义岗位的能力模型同样落库；失败时整个保存事务回滚，不留下「有岗位无模型」的半成品。
+            jobCompetency.ensureCustomModel(userId, targetJobId, input.targetJobName(), customDomain);
+        }
         Map<String, Object> job = db.one("SELECT id, name FROM kg_entity WHERE id=? AND type='JOB'",
-                input.targetJobId());
+                targetJobId);
         if (job == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "目标岗位不存在");
         }
@@ -179,7 +219,7 @@ public class PerceptionService {
         profile.setGrade(input.grade());
         profile.setWorkYears(input.workYears() == null ? 0 : input.workYears());
         profile.setCurrentJob(input.currentJob());
-        profile.setTargetJobId(input.targetJobId());
+        profile.setTargetJobId(targetJobId);
         profile.setInterestTags(input.interestTags());
         profile.setWeeklyHours(input.weeklyHours());
         if (exists) {
@@ -188,9 +228,43 @@ public class PerceptionService {
             userProfileMapper.insert(profile);
         }
         db.update("INSERT INTO behavior_event(user_id, event_type, payload) VALUES (?,?,?)",
-                userId, "PROFILE_SAVED", "targetJobId=" + input.targetJobId());
+                userId, "PROFILE_SAVED", "targetJobId=" + targetJobId);
         audit.record(userId, "PROFILE_SAVE", "user_profile", "更新基础信息，目标岗位=" + job.get("name"));
+        if (jobChanged) {
+            publisher.publishEvent(new Events.TargetJobChanged(userId, oldJobId, targetJobId, previousMonths));
+        }
         return getProfile(userId);
+    }
+
+    /**
+     * 「其他」岗位：以当前用户为归属写入知识图谱，既保留真实岗位名，也不污染公共岗位列表。
+     * 同一用户、同一岗位名复用同一条记录。
+     */
+    private long resolveCustomJob(long userId, String rawName, String rawDomain) {
+        String name = rawName == null ? "" : rawName.trim();
+        if (name.length() < 2 || name.length() > 50) {
+            throw new BizException(ErrorCode.MISSING_FIELD, "请填写 2-50 个字的其他岗位名称");
+        }
+        String domain = rawDomain == null || rawDomain.isBlank() ? "其他" : rawDomain.trim();
+        if (domain.length() > 20) {
+            throw new BizException(ErrorCode.INVALID_ARGUMENT, "岗位大类名称过长");
+        }
+        String code = "CUSTOM_" + Long.toHexString(userId) + "_" + Integer.toHexString(name.hashCode());
+        String attrs = json.stringify(Map.of(
+                "domain", domain,
+                "custom", true,
+                "user_id", userId));
+        Map<String, Object> existing = db.one("SELECT id FROM kg_entity WHERE type='JOB' AND code=?", code);
+        if (existing != null) {
+            long id = ((Number) existing.get("id")).longValue();
+            db.update("UPDATE kg_entity SET name=?, attrs_json=? WHERE id=?", name, attrs, id);
+            return id;
+        }
+        long id = db.scalarLong("SELECT COALESCE(MAX(id),0)+1 FROM kg_entity");
+        db.update("INSERT INTO kg_entity(id, type, code, name, attrs_json, status)"
+                        + " VALUES (?, 'JOB', ?, ?, ?, 'ACTIVE')",
+                id, code, name, attrs);
+        return id;
     }
 
     /**
@@ -202,6 +276,8 @@ public class PerceptionService {
     public Map<String, Object> getProfile(long userId) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("complete", isProfileComplete(userId));
+        result.put("basicComplete", isBasicProfileComplete(userId));
+        result.put("assessmentComplete", isAssessmentComplete(userId));
 
         UserProfile profile = userProfileMapper.selectByUserId(userId);
         if (profile == null) {
@@ -231,13 +307,20 @@ public class PerceptionService {
         return result;
     }
 
-    public boolean isProfileComplete(long userId) {
+    public boolean isBasicProfileComplete(long userId) {
         UserProfile profile = userProfileMapper.selectByUserId(userId);
-        if (profile == null || profile.getEducation() == null || profile.getTargetJobId() == null) {
-            return false;
-        }
-        boolean hasAssessment = db.count("SELECT COUNT(*) FROM assessment_record WHERE user_id=?", userId) > 0;
-        return hasAssessment;
+        return profile != null
+                && profile.getEducation() != null && !profile.getEducation().isBlank()
+                && profile.getTargetJobId() != null
+                && profile.getWeeklyHours() != null && profile.getWeeklyHours() >= 1;
+    }
+
+    public boolean isAssessmentComplete(long userId) {
+        return db.count("SELECT COUNT(*) FROM assessment_record WHERE user_id=?", userId) > 0;
+    }
+
+    public boolean isProfileComplete(long userId) {
+        return isBasicProfileComplete(userId) && isAssessmentComplete(userId);
     }
 
     public Map<String, Object> saveConsent(long userId, boolean privacyAgreed, boolean aiNoticeAgreed) {
@@ -320,6 +403,8 @@ public class PerceptionService {
         result.put("recordId", recordId);
         result.put("scores", scores);
         result.put("profileComplete", isProfileComplete(userId));
+        result.put("basicComplete", isBasicProfileComplete(userId));
+        result.put("assessmentComplete", true);
         return result;
     }
 
@@ -408,7 +493,7 @@ public class PerceptionService {
 
     public record ProfileInput(String education, String major, String grade, Integer workYears,
                                String currentJob, Long targetJobId, String interestTags,
-                               Integer weeklyHours) {
+                               Integer weeklyHours, String targetJobName, String targetJobDomain) {
     }
 
     public record AnswerInput(Integer no, Integer value) {

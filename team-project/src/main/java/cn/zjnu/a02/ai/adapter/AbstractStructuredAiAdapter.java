@@ -48,7 +48,8 @@ public abstract class AbstractStructuredAiAdapter implements AiChatPort {
     /** 场景 → 提示词文件名。 */
     protected String promptName(String scene) {
         return switch (scene) {
-            case "path", "unit", "trend", "score", "incentive", "resume" -> scene;
+            case "path", "path_feasibility", "unit", "trend", "score", "incentive", "resume",
+                 "match", "grounding_decision", "rag_decision", "job_competency" -> scene;
             default -> "persona";
         };
     }

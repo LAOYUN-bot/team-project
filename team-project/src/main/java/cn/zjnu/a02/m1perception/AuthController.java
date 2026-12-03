@@ -2,6 +2,7 @@ package cn.zjnu.a02.m1perception;
 
 import java.util.Map;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -11,8 +12,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import cn.zjnu.a02.common.api.ApiResponse;
+import cn.zjnu.a02.m5execution.TaskService;
 import cn.zjnu.a02.platform.audit.AuditService;
-import cn.zjnu.a02.platform.security.AuthContext;
+import cn.zjnu.a02.platform.security.AuthInterceptor;
+import cn.zjnu.a02.platform.security.JwtService;
 
 /**
  * 认证接口（FR-1.1）。
@@ -33,12 +36,17 @@ public class AuthController {
 
     private final PerceptionService perception;
     private final AuditService audit;
+    private final TaskService taskService;
+    private final JwtService jwtService;
     private final long ttlMinutes;
 
-    public AuthController(PerceptionService perception, AuditService audit,
+    public AuthController(PerceptionService perception, AuditService audit, TaskService taskService,
+                          JwtService jwtService,
                           @Value("${a02.security.jwt.access-ttl-minutes:120}") long ttlMinutes) {
         this.perception = perception;
         this.audit = audit;
+        this.taskService = taskService;
+        this.jwtService = jwtService;
         this.ttlMinutes = ttlMinutes;
     }
 
@@ -60,10 +68,12 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ApiResponse<Map<String, Object>> logout(HttpServletResponse response) {
-        var user = AuthContext.get();
-        if (user != null) {
-            audit.record(user.userId(), "LOGOUT", "sys_user#" + user.userId(), "登出");
+    public ApiResponse<Map<String, Object>> logout(HttpServletRequest request, HttpServletResponse response) {
+        // /api/auth/** 被鉴权拦截器放行，AuthContext 在登出时是空的；这里直接校验同一枚 JWT。
+        JwtService.Claims claims = jwtService.parse(AuthInterceptor.resolveToken(request));
+        if (claims != null) {
+            taskService.endTimer(claims.userId());
+            audit.record(claims.userId(), "LOGOUT", "sys_user#" + claims.userId(), "登出");
         }
         // 立即过期（Max-Age=0），令牌本身由服务端黑名单/短 TTL 兜底
         response.addHeader("Set-Cookie", COOKIE_NAME + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");

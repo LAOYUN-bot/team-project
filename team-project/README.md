@@ -51,7 +51,7 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 |---|---|---|
 | JDK | **必须 17** | `pom.xml` 里 `<maven.compiler.release>17</maven.compiler.release>` 已钉死，`run.ps1` 会自动查找 `A02_JAVA_HOME` / `JAVA_HOME` / `D:\Java17` |
 | Maven | 3.9+ | 需能访问本地仓库（本机已配置离线仓库） |
-| 数据库 | **无需安装** | 默认使用 H2 内存库，零配置启动 |
+| 数据库 | **无需安装** | 默认使用 H2 文件库（`team-project/data/`），零配置启动且重启后数据保留 |
 | Node.js | 18+ | 仅用于运行 `tools/` 下的自检脚本，**前端无需构建** |
 | Python | 3.7+ | 仅 MCP Server 需要（纯标准库，无需 pip 安装） |
 
@@ -74,11 +74,11 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 | v2.0 需求 | 实现位置 | 界面入口（`/` 左侧导航） |
 |---|---|---|
 | **FR-2.2 / FR-4.4** 大模型趋势分析 + 角色化对话 | `m2cognition` 趋势分析、`m4generation` AI 伙伴 | 职业路径 · 趋势分析 / **职业伙伴** |
-| **FR-3.2 / FR-3.3** 3–5 年路径，可细化可调整 | `m3decision/CareerPathService` | **职业路径**（SSE 流式生成 + 阶段增删改） |
+| **FR-3.2 / FR-3.3** 用户输入目标时间，LLM 判断可行性后生成路径，可细化可调整 | `m3decision/CareerPathService`（目标月数 1–120 + `path_feasibility`） | **职业路径**（SSE 流式生成 + 阶段增删改） |
 | **FR-5.2 / FR-5.3** ≥3 个职场场景模拟训练与评分 | `m5execution/SimulationService` | **情景练习**（远程协作 / AI 辅助办公 / 跨岗位沟通） |
-| **FR-3.1 / FR-6.1** 雷达图 / 学习进度 / 匹配度可视化 | `static/js/charts.js`（纯 SVG 自绘） | **今日**（进度环 + 匹配度）/ **我的能力**（雷达 + 成长曲线 + 热力图） |
-| **FR-7.1 统一模型网关**（v2.0 核心新增） | `ai/gateway`（LlmGateway + ModelRouter + OpenAI 兼容适配器） | **设置** · 模型与成本 |
-| **FR-7.2 自建 RAG**（v2.0 升级为 P0） | `ai/rag`（切块 / 可切换向量化与向量库 / 混合检索 / 双判据拒答 / 评测） | **资料问答** |
+| **FR-3.1 / FR-6.1** 雷达图 / 学习进度 / 匹配度可视化（先完成测评，LLM 生成匹配分析） | `static/js/charts.js`（纯 SVG 自绘）+ `m3decision/MatchService`（`match_result`） | **今日**（进度环 + 匹配度）/ **我的能力**（雷达 + 成长曲线 + 热力图） |
+| **FR-7.1 统一模型网关**（v2.0 核心新增） | `ai/gateway`（LlmGateway + ModelRouter + OpenAI 兼容适配器）+ 管理员 API Key 设置页 | **设置** · 智能模型设置 |
+| **FR-7.2 自建 RAG**（v2.0 升级为 P0） | `ai/rag`（LLM 自主判断是否检索 / 切块 / 可切换向量化与向量库 / 混合检索 / 双判据拒答 / 评测） | **资料问答** + **职业伙伴** |
 | **NFR-8 成本与限流**（v2.0 重点） | `LlmRateLimiter` + `LlmCallLogService` + 二级缓存 | **设置** · 用量与额度 |
 | **FR-7.4 / FR-7.5** 隐私保护 + AI 伦理 | `platform/privacy` + `ai/privacy` | **设置** · 隐私与数据（导出 / 删除 / 脱敏说明） |
 | **（P2 可选）MCP 扩展** | `mcp-server/server.py` + `mcp/` | **设置** · 高级（工具服务） |
@@ -89,12 +89,12 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 |---|---|
 | 今日 | 看到今天要做的 1–3 件事、连续学习天数、目标岗位匹配度 |
 | 我的能力 | 8 维能力雷达（含历史版本对比）、成长曲线、学习热力图 |
-| 职业路径 | 生成 3–5 年路线，按阶段增删改目标与技能 |
-| 学习计划 | 平台拆好的每周学习单元与任务清单，勾选完成 / 打卡 |
+| 职业路径 | 输入目标月数，LLM 先判可行性，再生成阶段路线 |
+| 学习计划 | 每周学习单元与任务清单；开始 / 结束学习计时，按实际时长计入今日 |
 | 情景练习 | 进入一个职场场景对话，结束后拿到分项反馈 |
 | 职业伙伴 | 与自己岗位人设的 AI 对话，带上下文记忆 |
 | 资料问答 | 基于内部资料的问答，回答附来源引用，超出范围会明确说明 |
-| 设置 | 目标岗位、模型与用量、隐私与数据（导出 / 删除账号数据） |
+| 设置 | 目标岗位（大类 → 具体岗位，可自填「其他」）、模型与用量、隐私与数据（导出 / 删除账号数据） |
 
 > v2.0 移除了全部竞赛平台强制要求（百宝箱、多端小程序、企业专项材料），
 > 工程重心转为**「AI 能力自建 + 业务闭环完整」**：模型网关、RAG 管线、成本与限流三件事全部自己实现。
@@ -107,7 +107,7 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 | ② 认知 | `m2cognition` | `KnowledgeGraphService`（154 节点 / 143 关系）、`CognitionService`（差距 / 趋势） |
 | ③ 决策 | `m3decision` | `RadarCalculator`（版本化雷达）、`CareerPathService`、`MatchService` |
 | ④ 生成 | `m4generation` | `GenerationService`（周单元拆解）、`AgentChatService`（角色对话） |
-| ⑤ 执行 | `m5execution` | `TaskService`（任务 / 打卡）、`SimulationService`（场景 + 评分） |
+| ⑤ 执行 | `m5execution` | `TaskService`（任务 / 学习计时）、`SimulationService`（场景 + 评分） |
 | ⑥ 反馈 | `m6feedback` | `GrowthService`（面板聚合 / 快照 / 偏离检测）、`CompanionService`（陪伴激励） |
 
 **闭环接线**（`common/event/Events` + 各模块监听器，保证依赖方向单向）：
@@ -116,8 +116,10 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 测评完成 ──► 生成雷达 v1 ──► 差距分析
 任务状态变化 ──► 重算画像（TASK，1 小时节流）
 训练评分完成 ──► 重算画像（SIMULATION）──► 成长快照 + 偏离检测
-路径生成 ──► 自动拆解 30 个学习单元
+路径生成 ──► 按阶段自动拆解学习单元（失败不阻断路径落库）
 ```
+
+**岗位能力模型**：`JobCatalogSeeder` 补齐 16 个公共岗位（共 20 个、覆盖 11 个大类），`JobCompetencySeeder` 启动时幂等写入 `kg_relation(REQUIRES)` 与 `job_skill_weight`；用户在「其他」中自填的岗位由 `JobCompetencyService` 调真实模型生成 6–20 个技能并落库，`attrs_json.custom=true + user_id` 保证只有本人可见；无 Key 或模型输出不合约时明确报错，不写 mock 能力模型。
 
 ---
 
@@ -126,10 +128,10 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 | 步骤 | 在哪个页面点什么 | 讲什么 |
 |---|---|---|
 | 1 | 登录 `demo / demo1234` | 账号已建档：自评、画像 v3、目标岗位都在库里 |
-| 2 | **今日**：点「完成今日打卡」 | 连续天数 +1，进度环变化；一次请求聚合了进度、雷达、激励、里程碑 |
+| 2 | **学习计划**：点「开始」→ 等待 → 点「结束」 | 本次计时实时显示；结束后按实际分钟累加进今日学习时长，刷新/重登不丢 |
 | 3 | **我的能力**：点右上「重新评估」→ 再看「能力变化」 | **雷达版本化**：产生新版本，可在下拉框任选两次评估对比逐维增减 |
-| 4 | **职业路径**：点「开始制定」（SSE 流式）→ 展开阶段 | 3–5 年路线按阶段拆解，含可验证产出物与工时约束 |
-| 5 | **学习计划**：点「生成任务」→ 勾选完成 | 每周单元 → 可执行任务，完成率回写画像 |
+| 4 | **职业路径**：输入目标月数（如 6）→ 点「开始制定」（SSE 流式）→ 展开阶段 | LLM 先判断目标时间是否现实；不可行会明确拒绝；可行才生成含可验证产出物的阶段 |
+| 5 | **学习计划**：开始计时学习 → 点「生成任务」→ 勾选完成 | 实际学习时长与任务完成都回写成长数据；离开页面会自动结算 |
 | 6 | **情景练习**：选场景 → 开始练习 → 发 3 轮 → 「生成反馈」 | 逐维评分 → 回写画像 → 能力页出现新版本，可与上一版对比 |
 | 7 | **资料问答**：问「Java 后端需要哪些数据库技能」→ 再问「2027 浙江高考分数线」→ 点「检查问答质量」 | **v2.0 重点**：带来源引用回答；跑题问题**拒答**（防幻觉）；52 条评测的量化指标当场可见 |
 | 8 | **设置**：看「使用情况」→ 试「导出我的数据」 | **NFR-8**：近 7 天调用量、今日剩余额度、平均响应；数据可携带、可删除 |
@@ -147,14 +149,14 @@ IDE 内调接口可直接用 **`http/A02-接口测试.http`**（约 46 个请求
 ## 5. 自检脚本（零依赖，可写进 CI）
 
 ```powershell
-# 1) 接口契约自检：60 项，覆盖前端调用的每个接口 + RBAC 401/403 边界
+# 1) 接口契约自检：62 项，覆盖前端调用的每个接口 + RBAC 401/403 边界 + 管理员 AI 配置
 node tools/api-contract.mjs
 
 # 2) 图表库逻辑自检：862 项断言，覆盖坐标合法性、边界数据、XSS 转义
 node tools/charts-test.mjs
 
-# 3) 前端静态自检：6 项，校验页面调用的 81 个接口都有后端映射、
-#    105 个 CSS 类都有定义、静态资源齐全、文案无开发用语、路由与视图连通
+# 3) 前端静态自检：6 项，校验页面调用的 88 个接口都有后端映射、
+#    106 个 CSS 类都有定义、静态资源齐全、文案无开发用语、路由与视图连通
 node tools/ui-static-check.mjs
 
 # 4) 单元测试：63 项（雷达公式 / 结构化输出契约 / 安全与隐私 / Milvus 客户端 / 混合排序 / 覆盖率判据 / Ollama 向量）
@@ -170,7 +172,7 @@ cmd /c "python mcp-server\server.py < tools\mcp-requests.jsonl > target\mcp-out.
 node tools/mcp-verify.mjs target/mcp-out.jsonl
 ```
 
-实测结果：**63 + 60 + 862 + 6 + 13 = 1004 项检查全部通过**，RAG Recall@5 = 100%、Recall@1 = 90.4%、MRR = 0.935（12 篇语料 / 42 片段，Zilliz Cloud 真实实例复跑一致）。
+实测结果：**63 + 62 + 862 + 6 + 13 = 1006 项检查全部通过**，当前本地配置 RAG Recall@5 = 100%（72 篇语料 / 287 片段：12 篇内置 + 60 篇岗位公开资料）；Recall@1 = 94.2%、MRR = 0.9679、关键词命中率 = 100%（52 条评测）。
 
 可选（**需要能启动无头浏览器的机器**）：真实渲染自检，用 CDP 驱动本机 Edge，
 自动登录 → 逐页导航 → 截图 → 收集 JS 异常与 4xx/5xx：
@@ -208,7 +210,7 @@ $env:MYSQL_USER="root"; $env:MYSQL_PASSWORD="你的密码"
 .\run.ps1 -Profile mysql
 ```
 
-表结构在 `src/main/resources/db/schema.sql`（49 张表），种子数据在 `db/data.sql`。
+表结构在 `src/main/resources/db/schema.sql`（52 张表），参考数据在 `db/reference.sql`（由 `ReferenceDataSeeder` 幂等播种）。默认使用文件 H2（`team-project/data/a02.mv.db`），重启后用户资料、API Key、匹配结果、路径与学习单元都保留；如需 MySQL，按上面的 profile 启动即可。
 
 ---
 
@@ -235,6 +237,30 @@ $env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名�
 - 换 embedding 后必须重建集合：`POST /api/kb/ingest`（幂等：先按 doc_id 删旧片段再插入）。
 - 本机无 Docker 时的等价验证：`python _tools/mock_milvus.py`（同协议 mock），详见 `docs/10-Milvus向量库接入.md`。
 
+## 6.2 可选：联网搜索服务商（Serper / Bing）
+
+伙伴对话与情景练习的“联网搜索”不再抓网页，改为可配置的搜索 API。默认 **Serper**
+（Google 结果 API，文档 <https://serper.dev>）；也可切到 **Bing Web Search API**
+（文档 <https://learn.microsoft.com/bing/search-apis/bing-web-search/overview>）。
+
+```powershell
+# 默认 Serper；Key 只放环境变量，不提交仓库
+$env:WEB_SEARCH_PROVIDER="serper"
+$env:WEB_SEARCH_API_KEY="<your-serper-key>"
+$env:WEB_SEARCH_TIMEOUT_MS="8000"
+$env:WEB_SEARCH_MAX_RESULTS="4"
+
+# 切 Bing
+$env:WEB_SEARCH_PROVIDER="bing"
+$env:WEB_SEARCH_API_KEY="<your-bing-subscription-key>"
+
+.\run.ps1 -SkipBuild
+```
+
+- 配置项在 `application.yml` 的 `a02.web-search` 下；`endpoint` 默认留空（按服务商取官方地址），可用 `WEB_SEARCH_ENDPOINT` 覆盖代理/测试地址。
+- 无 Key、服务商不可达、HTTP 非 200 时返回空结果 + 错误原因；上层提示词会明确写「联网没有返回结果，不要编造网页内容」，不会用 mock/写死链接兜底。
+- 返回结构统一为 `title / url / snippet / source`，前端「联网 N 条 / 已联网 / 联网失败」逻辑不变。
+
 ---
 
 ## 7. 技术选型偏差说明（**必读，答辩要能解释**）
@@ -247,14 +273,14 @@ $env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名�
 |---|---|---|---|
 | Spring Boot 3.2 | **Spring Boot 4.0.8**（Java 17） | 本地仓库仅有 4.0.x / 2.7.18 | 几乎为零：同为 Jakarta 命名空间，写法一致 |
 | Maven 多模块（10 个） | **单模块 + 严格分包**，包名与模块名一一对应 | 架构文档允许的兜底策略 | 低：按包拆分模块即可 |
-| MySQL 8 | **H2 内存库**（默认）+ MySQL（可选 profile） | 零配置演示，避免现场因数据库挂掉 | 零：已提供 MySQL profile 与兼容 DDL |
+| MySQL 8 | **文件 H2**（默认，`team-project/data/`）+ MySQL（可选 profile） | 零配置演示，同时满足重启后数据保留 | 零：已提供 MySQL profile 与兼容 DDL |
 | MyBatis-Plus | **原生 MyBatis**（接口 + XML）承担实体 CRUD；跨表聚合走 `JdbcTemplate` | 本地仓库无 MyBatis-Plus；课程实验一要求四层分层，原生 MyBatis 完全满足 | 低：Mapper 接口不变 |
 | Vue 3 + Vite + ECharts | **原生 ES6 + 手写 SVG 图表库** | npm 不可达，无法安装任何前端依赖 | 中：图表调用接口不变，可替换为 ECharts |
 | Redis 限流/缓存 | 进程内**令牌桶 + 二级缓存** | 本机无 Redis | 低：`LlmRateLimiter` 接口不变，换 Redis 令牌桶即可 |
 | Spring Security + jjwt | 自实现 HS256 JWT + BCrypt | 本地仓库无 security-web/jjwt | 低：令牌格式为标准 JWT |
 | Milvus / Zilliz 向量库 | **`MilvusVectorStore`**（REST v2，零 SDK）＋ `JdbcVectorStore` 兜底 | 本机无 Docker、HTTPS 被拦，用 `_tools/mock_milvus.py` 同协议验证 | 低：`RAG_STORE=milvus` + `MILVUS_URI` / `MILVUS_TOKEN` 即切，探测失败自动回退 |
 | 云端 embedding（bge-m3） | **Ollama qwen3-embedding:0.6b**（1024 维、CPU 可跑）＋ 本地哈希向量兜底 | 无外网、无 GPU | 低：`EMBEDDING_PROVIDER=ollama` 即切；维度变化时集合名自动带 `_d<dim>` 后缀 |
-| DeepSeek / Ollama | **统一网关已实现**，默认 `provider=mock` 离线跑 | 无 API Key | 零：配 `DEEPSEEK_API_KEY` 并置 `provider=openai` 即切换 |
+| DeepSeek / Ollama | **统一网关已实现**，默认 `provider=mock` 离线跑；管理员可在「设置 · 智能模型设置」填 Key 并保存到 `sys_config` | 仓库不带真实 Key | 零：填 Key + 选在线模型即切换，也支持 `AI_PROVIDER` / `DEEPSEEK_API_KEY` 环境变量兜底 |
 | MCP Python SDK | 纯标准库实现的 MCP Server（**v2.0 已降为 P2 可选**） | 无外网无法 pip install | 零：协议实现完整 |
 
 **没有降级的部分**（这些才是评分关键）：
@@ -274,7 +300,7 @@ $env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名�
 | **技术架构与 AI 伦理设计说明**（v2.0 §5.6） | 架构与伦理 | `docs/04-架构与伦理设计.md` | ✅ |
 | **原型演示视频**（3–5 分钟，含 AI 功能实拍） | 成片 4 分 18 秒（1280×720 H.264/AAC）+ 分镜脚本 | `docs/演示视频/A02-原型演示-最终版.mp4`、`脚本.md` | ✅ 已成片并归档 |
 | **项目源代码**（README 指引可复现 + AI 使用说明） | 本仓库 | `README.md` `run.ps1` | ✅ |
-| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（1004 项检查 + RAG 评测） | ✅ |
+| **测试文档**（功能测试 + ≥1 项 AI 安全/边界测试） | 测试文档 | `docs/03-测试文档.md`（1006 项检查 + RAG 评测） | ✅ |
 | **用户测试反馈与迭代记录** | 测试与迭代 | `docs/05-测试与迭代记录.md` | ⚠ 用户测试待实机执行 |
 | **个人总结**（每人 1 份） | 模板 + 示例 | `docs/个人总结/` | ⏳ 待各成员填写 |
 | **5 份实验报告**（含 AI 使用记录） | 5 份带本项目代码的模板 | `docs/实验报告/` | ⏳ 待各成员补截图与反思 |
@@ -295,7 +321,7 @@ $env:MILVUS_COLLECTION="a02_kb_chunk"             # 1024 维时实际集合名�
 | 实验 | 课程要点 | 本项目实现 | 对应报告 |
 |---|---|---|---|
 | 一 | Spring Boot + 数据源 + **用户表 CRUD** + 分层 | `m1perception`（User/UserProfile 实体 + MyBatis Mapper + XML）、`m5execution`（LearningTask） | `实验一` |
-| 二 | 前后端分离 + RESTful + Axios + 跨域 | 81 个 REST 端点 + `Api` 客户端封装 + `WebConfig` CORS + SSE 流式 | `实验二` |
+| 二 | 前后端分离 + RESTful + Axios + 跨域 | 100 个后端方法映射 + `Api` 客户端封装 + `WebConfig` CORS + SSE 流式 | `实验二` |
 | 三 | Git 分支 + PR + Code Review + CI | `开发规范.md` + PR 模板 + `.github/workflows/ci.yml`（4 Job） | `实验三` |
 | 四 | 登录 / RBAC / JWT / BCrypt + **AI 安全** | `platform/security` + `platform/privacy` + `ai/privacy` + 提示注入三层闸门 | `实验四` |
 | 五 | LLM API + 提示工程 + RAG + 原型 | `ai/gateway`（统一模型网关）+ `ai/rag`（自建 RAG 管线与评测）+ 6 类 AI 场景 | `实验五` |
@@ -329,16 +355,16 @@ team-project/
 │  └─ app/seed/     演示数据播种（走真实业务链路）
 ├─ src/main/resources/
 │  ├─ application.yml
-│  ├─ db/schema.sql(49 表)  db/data.sql(知识图谱种子)
+│  ├─ db/schema.sql(52 表)  db/reference.sql(参考数据，启动时幂等播种)
 │  ├─ mapper/*.xml              ← MyBatis SQL 映射（UserMapper / UserProfileMapper / LearningTaskMapper）
-│  ├─ prompts/*.txt             ← 9 个版本化提示词（含 rag.txt，AI 的行为代码）
-│  ├─ kb/*.md + kb/external/*.md ← RAG 语料（6 份内置 + 4 份外部公开资料，含 O*NET / 生成式AI办法）
+│  ├─ prompts/*.txt             ← 16 个版本化提示词（含 match / job_competency / path_feasibility / grounding_decision / rag_*，AI 的行为代码）
+│  ├─ kb/*.md + kb/external/*.md ← RAG 语料（6 份内置 + 66 份外部公开资料：60 份岗位 O*NET 资料 + 6 份政策/技能基线）
 │  └─ static/                   ← 前端（无需构建，唯一入口 index.html）
 │     ├─ index.html  css/app.css
 │     └─ js/{api.js, charts.js, app.js}
 ├─ src/test/java/               ← 63 个单元测试 + 离线执行器 SelfTestRunner
 ├─ mcp-server/                  ← 自建 MCP Server（P2 可选，Python stdio + HTTP）
-├─ tools/                       ← 零依赖自检脚本（接口 60 项 / 图表 862 断言 / 前端静态 6 项 / MCP 13 项 / RAG 评测）
+├─ tools/                       ← 零依赖自检脚本（接口 62 项 / 图表 862 断言 / 前端静态 6 项 / MCP 13 项 / RAG 评测）
 │  └─ ui-render-check.mjs       ← 需真实浏览器，CDP 逐页截图 + 抓 JS 异常（本机沙箱不可用）
 └─ docs/                        ← 全部课程交付文档
    ├─ 00-运行与演示指南.md      01-项目概要.md        02-需求与设计.md
@@ -356,11 +382,20 @@ team-project/
 
 ## 10. 已知限制
 
-1. **未接入真实大模型**：`OpenAiCompatibleGateway` 已实现完整的调用、超时、429 限流识别、
-   异常分类与降级逻辑，但开发机无网络与 API Key，默认 `provider=mock`。
-   配 `DEEPSEEK_API_KEY` 并把 `a02.ai.provider` 改为 `openai` 即可切换（改配置不改代码）。
-2. **向量化默认是本地 hashing 向量**（离线可用，捕捉字面相似度），可切 Ollama qwen3-embedding（1024 维、语义）；
-   RAG 评测：初始配置 Recall@5=100%、Recall@1=63.5%、MRR=0.783；语义向量 + 混合检索后 Recall@5=100%、Recall@1=92.3%（10 篇）/90.4%（12 篇，含 ESCO）、MRR=0.935。
-3. **前端为手写 SVG 图表**，非 ECharts；已覆盖雷达/进度环/成长曲线/热力图四类图表。
-4. **限流与缓存为进程内实现**，多实例部署需替换为 Redis 令牌桶。
-5. **未做正式压测**：`llm_call_log` 已记录每次调用耗时，可作压测基线；文档不宣称达标。
+1. **真实模型需管理员填 Key**：`OpenAiCompatibleGateway` 已实现调用、超时、429 限流识别、
+   异常分类；默认 `provider=mock` 且 `a02.ai.strict=true`，没有真实 Key 时 AI 能力会返回
+   `50003` 并给出明确提示，不再静默用模板冒充模型结果。管理员登录后在「设置 · 智能模型设置」
+   选择在线模型、填 OpenAI 兼容 API Key 并保存即可全局生效；也可用 `AI_PROVIDER` /
+   `DEEPSEEK_API_KEY` 环境变量兜底。Key 在接口与页面均只回显掩码。
+   开发机无外网时可用 `AI_STRICT=false` 显式切到离线模板跑通演示与测试；此时界面会标 degraded，
+   不能当作真实模型结果。真实外部 Key 的端到端验收仍未在本机完成。
+2. **目标时间由用户输入**：路径生成接收 `targetMonths`（1–120），先由 LLM 判断可行性；
+   不可行时返回明确原因且不写路径。默认文件 H2 已支持重启保留，但 `H2FilePathFix` 依赖
+   `sun.misc.Unsafe` 绕过沙箱对 `Files.isWritable` 的误判，属于本机环境兼容措施；换到正常
+   文件系统或 MySQL 后可去掉。
+3. **向量化默认是本地 hashing 向量**（离线可用，捕捉字面相似度），可切 Ollama qwen3-embedding（1024 维、语义）；
+   当前本地配置（72 篇 / 287 片段：12 篇内置 + 60 篇岗位公开资料）RAG 评测 Recall@5=100%、Recall@1=94.2%、MRR=0.9679（52 条）；20 个岗位各 3 份资料均可检索命中。
+   60 份岗位资料来自 O*NET OnLine（U.S. Department of Labor，CC BY 4.0），每份文首记录来源 URL、作者、获取日期与许可，可按 `source_url` 回溯。
+4. **前端为手写 SVG 图表**，非 ECharts；已覆盖雷达/进度环/成长曲线/热力图四类图表。
+5. **限流与缓存为进程内实现**，多实例部署需替换为 Redis 令牌桶。
+6. **未做正式压测**：`llm_call_log` 已记录每次调用耗时，可作压测基线；文档不宣称达标。

@@ -68,6 +68,11 @@ public class LlmCallLogService {
 
     /** 管理端调用统计（GET /api/admin/llm-stats）。 */
     public Map<String, Object> stats(int days) {
+        return stats(days, null);
+    }
+
+    /** 调用统计；userId 为空时是管理端全站口径，否则只统计当前用户。 */
+    public Map<String, Object> stats(int days, Long userId) {
         int span = Math.max(1, Math.min(90, days));
         Map<String, Object> result = new LinkedHashMap<>();
 
@@ -79,8 +84,8 @@ public class LlmCallLogService {
                         + " COALESCE(SUM(CASE WHEN cache_hit=1 THEN 1 ELSE 0 END),0) AS cache_hits,"
                         + " COALESCE(SUM(CASE WHEN degraded=1 THEN 1 ELSE 0 END),0) AS degraded,"
                         + " COALESCE(AVG(latency_ms),0) AS avg_latency"
-                        + " FROM llm_call_log WHERE created_at >= ?",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span)));
+                        + " FROM llm_call_log WHERE created_at >= ? AND (? IS NULL OR user_id = ?)",
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span)), userId, userId);
         Map<String, Object> overviewView = db.camel(overview == null ? Map.of() : overview);
 
         long calls = asLong(overviewView.get("calls"));
@@ -94,25 +99,30 @@ public class LlmCallLogService {
         result.put("byScene", db.camelList("SELECT scene, COUNT(*) AS calls,"
                 + " COALESCE(SUM(total_tokens),0) AS tokens,"
                 + " ROUND(COALESCE(SUM(cost_cny),0),6) AS cost"
-                + " FROM llm_call_log WHERE created_at >= ? GROUP BY scene ORDER BY calls DESC",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span))));
+                + " FROM llm_call_log WHERE created_at >= ? AND (? IS NULL OR user_id = ?)"
+                + " GROUP BY scene ORDER BY calls DESC",
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span)), userId, userId));
 
         result.put("byProvider", db.camelList("SELECT provider, model, COUNT(*) AS calls,"
                 + " ROUND(COALESCE(SUM(cost_cny),0),6) AS cost"
-                + " FROM llm_call_log WHERE created_at >= ? GROUP BY provider, model ORDER BY calls DESC",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span))));
+                + " FROM llm_call_log WHERE created_at >= ? AND (? IS NULL OR user_id = ?)"
+                + " GROUP BY provider, model ORDER BY calls DESC",
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span)), userId, userId));
 
         result.put("byErrorCode", db.camelList("SELECT error_code, COUNT(*) AS cnt"
                 + " FROM llm_call_log WHERE success=0 AND error_code IS NOT NULL"
-                + " GROUP BY error_code ORDER BY cnt DESC"));
+                + " AND (? IS NULL OR user_id = ?)"
+                + " GROUP BY error_code ORDER BY cnt DESC", userId, userId));
 
         result.put("daily", db.camelList("SELECT CAST(created_at AS DATE) AS stat_date, COUNT(*) AS calls,"
                 + " COALESCE(SUM(total_tokens),0) AS tokens,"
                 + " ROUND(COALESCE(SUM(cost_cny),0),6) AS cost"
-                + " FROM llm_call_log WHERE created_at >= ? GROUP BY CAST(created_at AS DATE) ORDER BY stat_date",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span))));
+                + " FROM llm_call_log WHERE created_at >= ? AND (? IS NULL OR user_id = ?)"
+                + " GROUP BY CAST(created_at AS DATE) ORDER BY stat_date",
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusDays(span)), userId, userId));
 
-        long today = db.count("SELECT COUNT(*) FROM llm_call_log WHERE CAST(created_at AS DATE) = CURRENT_DATE");
+        long today = db.count("SELECT COUNT(*) FROM llm_call_log"
+                + " WHERE CAST(created_at AS DATE) = CURRENT_DATE AND (? IS NULL OR user_id = ?)", userId, userId);
         long dailyLimit = (long) configDouble("ai.limit.daily-calls", 1500);
         double alertRatio = configDouble("ai.limit.alert-ratio", 0.8);
         result.put("budget", Map.of(
@@ -124,7 +134,7 @@ public class LlmCallLogService {
 
         List<Map<String, Object>> recent = db.camelList("SELECT scene, provider, model, prompt_tokens,"
                 + " completion_tokens, latency_ms, success, error_code, cache_hit, degraded, cost_cny, created_at"
-                + " FROM llm_call_log ORDER BY id DESC LIMIT 20");
+                + " FROM llm_call_log WHERE (? IS NULL OR user_id = ?) ORDER BY id DESC LIMIT 20", userId, userId);
         result.put("recent", recent);
 
         result.put("note", "token 数为估算值（真实值以供应商 usage 为准）；本地 Ollama 调用与缓存命中不计成本。");

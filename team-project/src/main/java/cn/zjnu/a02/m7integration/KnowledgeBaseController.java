@@ -78,6 +78,8 @@ public class KnowledgeBaseController {
         result.put("latencyMs", answer.latencyMs());
         result.put("retriever", answer.retriever());
         result.put("note", answer.note());
+        result.put("useRag", answer.useRag());
+        result.put("decisionReason", answer.decisionReason());
         result.put("disclaimer", "以上回答基于本系统知识库检索结果，AI 生成内容仅供参考，请核对引用来源。");
         return ApiResponse.ok(result);
     }

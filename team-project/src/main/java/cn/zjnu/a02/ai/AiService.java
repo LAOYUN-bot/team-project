@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import cn.zjnu.a02.ai.adapter.MockAiAdapter;
 import cn.zjnu.a02.ai.adapter.OpenAiCompatibleAiAdapter;
+import cn.zjnu.a02.ai.config.AiSettingsService;
 import cn.zjnu.a02.ai.cost.LlmCallLogService;
 import cn.zjnu.a02.ai.cost.TokenEstimator;
 import cn.zjnu.a02.ai.gateway.ModelRouter;
@@ -21,6 +22,7 @@ import cn.zjnu.a02.ai.privacy.PiiRedactor;
 import cn.zjnu.a02.ai.schema.FallbackTemplates;
 import cn.zjnu.a02.ai.schema.JsonExtractor;
 import cn.zjnu.a02.common.api.BizException;
+import cn.zjnu.a02.common.api.ErrorCode;
 import cn.zjnu.a02.common.api.TraceIds;
 import cn.zjnu.a02.common.port.AiChatPort;
 import cn.zjnu.a02.common.port.AiChatPort.ChatRequest;
@@ -57,12 +59,16 @@ public class AiService {
     private final TokenEstimator tokenEstimator;
     private final ModelRouter modelRouter;
     private final JsonUtils json;
+    private final AiSettingsService settings;
 
-    private final String providerConfig;
     private final boolean fallbackEnabled;
     private final boolean limitApplyToMock;
     private final boolean cacheEnabled;
     private final long cacheTtlMillis;
+
+    /** 严格模式：只接受真实模型输出，禁止用本地模板冒充 AI 结果。 */
+    @Value("${a02.ai.strict:true}")
+    private boolean strict;
 
     /** 结构化结果的二级缓存：key = scene + 上下文指纹。 */
     private final Map<String, CachedStructured> cache = new ConcurrentHashMap<>();
@@ -83,7 +89,7 @@ public class AiService {
                      TokenEstimator tokenEstimator,
                      ModelRouter modelRouter,
                      JsonUtils json,
-                     @Value("${a02.ai.provider:mock}") String providerConfig,
+                     AiSettingsService settings,
                      @Value("${a02.ai.fallback-enabled:true}") boolean fallbackEnabled,
                      @Value("${a02.ai.limit.apply-to-mock:false}") boolean limitApplyToMock,
                      @Value("${a02.ai.cache.enabled:true}") boolean cacheEnabled,
@@ -97,7 +103,7 @@ public class AiService {
         this.tokenEstimator = tokenEstimator;
         this.modelRouter = modelRouter;
         this.json = json;
-        this.providerConfig = providerConfig;
+        this.settings = settings;
         this.fallbackEnabled = fallbackEnabled;
         this.limitApplyToMock = limitApplyToMock;
         this.cacheEnabled = cacheEnabled;
@@ -109,7 +115,8 @@ public class AiService {
     // ------------------------------------------------------------------
 
     public String provider() {
-        if ("openai".equalsIgnoreCase(providerConfig) && remoteAdapter.configured()) {
+        AiSettingsService.Snapshot snapshot = settings.snapshot();
+        if ("openai".equals(snapshot.provider()) && remoteAdapter.configured()) {
             return "openai";
         }
         return "mock";
@@ -120,11 +127,32 @@ public class AiService {
         return remoteAdapter.configured();
     }
 
+    /**
+     * 严格模式下没有真实模型就直接失败，避免把模板结果当成模型输出。
+     */
+    private void requireRealModel() {
+        if (!strict) {
+            return;
+        }
+        if (!"openai".equals(provider())) {
+            throw new BizException(ErrorCode.AI_UNAVAILABLE,
+                    "当前没有接入真实模型，请管理员在“设置 → 智能模型设置”填写 API Key 并切换到在线模型");
+        }
+    }
+
+    private BizException remoteFailure(RuntimeException cause) {
+        return new BizException(ErrorCode.AI_UNAVAILABLE,
+                "真实模型调用失败：" + cause.getMessage());
+    }
+
     /** 网关与分层信息（管理端展示）。 */
     public Map<String, Object> gatewayInfo() {
+        AiSettingsService.Snapshot snapshot = settings.snapshot();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("provider", provider());
-        result.put("providerConfig", providerConfig);
+        result.put("providerConfig", snapshot.provider());
+        result.put("apiKeyConfigured", !snapshot.apiKey().isBlank());
+        result.put("apiKeySource", snapshot.apiKeySource());
         result.put("remoteConfigured", remoteAdapter.configured());
         result.put("fallbackEnabled", fallbackEnabled);
         result.put("limitApplyToMock", limitApplyToMock);
@@ -145,6 +173,7 @@ public class AiService {
     public StructuredResult structured(String scene, Long userId,
                                        Map<String, Object> context, String fallback) {
         long start = System.currentTimeMillis();
+        requireRealModel();
         Map<String, Object> safeContext = redactor.redact(context);
         String fallbackJson = fallback == null ? FallbackTemplates.forScene(scene, safeContext) : fallback;
 
@@ -177,7 +206,10 @@ public class AiService {
         if ("openai".equals(provider())) {
             try {
                 result = remoteAdapter.structured(request);
-            } catch (BizException e) {
+            } catch (RuntimeException e) {
+                if (strict) {
+                    throw remoteFailure(e);
+                }
                 if (!fallbackEnabled) {
                     throw e;
                 }
@@ -207,6 +239,7 @@ public class AiService {
     public ChatResultView chat(String scene, Long userId, Map<String, Object> context,
                                List<Message> messages, String systemPromptOverride) {
         long start = System.currentTimeMillis();
+        requireRealModel();
         if (!acquire(userId)) {
             logLimited(userId, scene, start);
             return new ChatResultView(
@@ -216,13 +249,16 @@ public class AiService {
 
         Map<String, Object> safeContext = redactor.redact(context);
         String systemPrompt = systemPromptOverride == null ? prompts.get("persona") : systemPromptOverride;
-        ChatRequest request = ChatRequest.of(scene, userId, systemPrompt, safeContext, messages);
+        ChatRequest request = ChatRequest.of(scene, userId, systemPrompt, safeContext, safeMessages(messages));
 
         AiChatPort.ChatResult result;
         if ("openai".equals(provider())) {
             try {
                 result = remoteAdapter.chat(request);
-            } catch (BizException e) {
+            } catch (RuntimeException e) {
+                if (strict) {
+                    throw remoteFailure(e);
+                }
                 if (!fallbackEnabled) {
                     throw e;
                 }
@@ -242,6 +278,7 @@ public class AiService {
                        List<Message> messages, String systemPromptOverride,
                        Consumer<String> onChunk) {
         long start = System.currentTimeMillis();
+        requireRealModel();
         if (!acquire(userId)) {
             onChunk.accept("模型调用当前受限（限流），请稍后重试。");
             logLimited(userId, scene, start);
@@ -249,14 +286,17 @@ public class AiService {
         }
         Map<String, Object> safeContext = redactor.redact(context);
         String systemPrompt = systemPromptOverride == null ? prompts.get("persona") : systemPromptOverride;
-        ChatRequest request = ChatRequest.of(scene, userId, systemPrompt, safeContext, messages);
+        ChatRequest request = ChatRequest.of(scene, userId, systemPrompt, safeContext, safeMessages(messages));
 
         if ("openai".equals(provider())) {
             try {
                 remoteAdapter.stream(request, onChunk);
                 logStream(userId, scene, start, "openai", modelRouter.current().model());
                 return;
-            } catch (BizException e) {
+            } catch (RuntimeException e) {
+                if (strict) {
+                    throw remoteFailure(e);
+                }
                 if (!fallbackEnabled) {
                     throw e;
                 }
@@ -282,9 +322,11 @@ public class AiService {
     /** 提示词原文（用于「提示词版本化」的可视化证据）。 */
     public Map<String, Object> promptCatalog() {
         List<Map<String, Object>> items = List.of(
-                catalogItem("persona"), catalogItem("path"), catalogItem("unit"),
+                catalogItem("persona"), catalogItem("path"), catalogItem("path_feasibility"), catalogItem("unit"),
                 catalogItem("trend"), catalogItem("score"), catalogItem("incentive"),
-                catalogItem("resume"), catalogItem("coach"), catalogItem("rag"));
+                catalogItem("resume"), catalogItem("coach"), catalogItem("rag"),
+                catalogItem("rag_decision"), catalogItem("rag_answer"), catalogItem("rag_chat"),
+                catalogItem("grounding_decision"), catalogItem("match"), catalogItem("job_competency"));
         return Map.of("items", items,
                 "note", "提示词存于 resources/prompts/*.txt 并纳入 Git；版本号随生成结果落 llm_call_log。");
     }
@@ -344,21 +386,39 @@ public class AiService {
 
     private void logChat(Long userId, String scene, AiChatPort.ChatResult result, long start, boolean degraded) {
         callLog.record(new LlmCallLogService.CallRecord(userId, scene, result.provider(), result.model(),
-                prompts.version("persona"), tokenEstimator.estimate(scene),
+                promptVersion(scene), tokenEstimator.estimate(scene),
                 tokenEstimator.estimate(result.content()),
                 System.currentTimeMillis() - start, true, null, false, degraded, 0, TraceIds.current()));
     }
 
     private void logStream(Long userId, String scene, long start, String provider, String model) {
         callLog.record(new LlmCallLogService.CallRecord(userId, scene, provider, model,
-                prompts.version("persona"), 0, 0, System.currentTimeMillis() - start,
+                promptVersion(scene), 0, 0, System.currentTimeMillis() - start,
                 true, null, false, false, 0, TraceIds.current()));
     }
 
     private void logLimited(Long userId, String scene, long start) {
         callLog.record(new LlmCallLogService.CallRecord(userId, scene, "degraded", "rate-limited",
-                prompts.version("persona"), 0, 0, System.currentTimeMillis() - start,
+                promptVersion(scene), 0, 0, System.currentTimeMillis() - start,
                 true, "RATE_LIMITED", false, true, 0, TraceIds.current()));
+    }
+
+    /** 对话消息同样做自由文本脱敏：手机号/邮箱/身份证/院校不随历史消息进入模型。 */
+    private List<Message> safeMessages(List<Message> messages) {
+        if (messages == null) {
+            return List.of();
+        }
+        return messages.stream()
+                .map(m -> new Message(m.role(), redactor.redactText(m.content())))
+                .toList();
+    }
+
+    private String promptVersion(String scene) {
+        if (scene != null && (FallbackTemplates.supportedScenes().contains(scene)
+                || "rag_answer".equals(scene) || "rag_chat".equals(scene))) {
+            return prompts.version(scene);
+        }
+        return prompts.version("persona");
     }
 
     private Map<String, Object> withDegraded(Map<String, Object> context) {

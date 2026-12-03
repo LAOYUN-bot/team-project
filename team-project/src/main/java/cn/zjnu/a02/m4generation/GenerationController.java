@@ -94,10 +94,18 @@ public class GenerationController {
                 emit(emitter, "meta", Map.of("sessionId", sessionId,
                         "provider", aiService.provider(),
                         "disclaimer", "AI 生成内容仅供参考，请结合自身情况核实"));
+                emit(emitter, "status", Map.of("phase", "thinking"));
                 Map<String, Object> result = agentChat.chatStream(userId, sessionId, request.message(),
                         token -> {
                             try {
                                 emit(emitter, "token", Map.of("t", token));
+                            } catch (Exception e) {
+                                throw new IllegalStateException(e);
+                            }
+                        },
+                        status -> {
+                            try {
+                                emit(emitter, "status", status);
                             } catch (Exception e) {
                                 throw new IllegalStateException(e);
                             }

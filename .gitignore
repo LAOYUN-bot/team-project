@@ -18,3 +18,7 @@ docs/assets/video/view/
 _tools/ffmpeg-npm/
 _tools/npm-cache/
 _tools/*.zip
+
+team-project/data/*.mv.db
+team-project/data/*.trace.db
+team-project/data/*.lock.db

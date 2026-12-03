@@ -23,7 +23,8 @@ INSERT INTO sys_config (cfg_key, cfg_value, remark) VALUES
   ('privacy.collect.scope', '最小必要：不采集身份证/银行卡', '隐私采集边界'),
 
   -- 统一模型网关与分层策略（FR-7.1 / §3.4.1）
-  ('ai.provider', 'mock', '模型网关提供方：mock（离线模板）/ openai（OpenAI 兼容协议）'),
+  -- provider 默认取 application.yml 的 a02.ai.provider（可用 AI_PROVIDER 覆盖）；
+  -- 管理员在设置页保存后写入 sys_config，并以库中值为准。
   ('ai.model.dev', 'qwen2.5:7b', '开发调试模型：Ollama 本地，零费用无速率限制'),
   ('ai.model.standard', 'deepseek-chat', '功能自测与联调模型：便宜、快'),
   ('ai.model.demo', 'deepseek-chat', '答辩演示模型：效果与稳定性优先'),

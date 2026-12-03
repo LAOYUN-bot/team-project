@@ -35,4 +35,8 @@ public final class Events {
     /** 生成了职业路径（FR-3.2）：由 M4 生成层据此拆解学习单元。 */
     public record PathGenerated(long userId, long pathId) {
     }
+
+    /** 目标岗位变化：旧路径/学习计划需要失效，并按新岗位重新生成。 */
+    public record TargetJobChanged(long userId, Long oldJobId, Long newJobId, Integer targetMonths) {
+    }
 }

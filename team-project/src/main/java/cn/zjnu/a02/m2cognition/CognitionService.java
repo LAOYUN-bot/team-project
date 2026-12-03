@@ -58,10 +58,14 @@ public class CognitionService {
      * 映射规则集中可查，避免"黑盒排序"。
      */
     public Map<String, Object> computeGap(long userId, long jobId) {
+        if (!graph.isJobVisible(userId, jobId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "岗位不存在或无权访问");
+        }
         Map<String, Double> radar = radarQuery.latestScores(userId);
         List<Map<String, Object>> model = graph.competencyModel(jobId);
         if (model.isEmpty()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "岗位不存在或尚未配置能力模型");
+            throw new BizException(ErrorCode.NOT_FOUND,
+                    "该岗位尚未配置能力模型，请管理员补充岗位能力要求后重试");
         }
 
         List<Map<String, Object>> items = new ArrayList<>();

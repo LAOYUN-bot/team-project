@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import cn.zjnu.a02.ai.AiService;
+import cn.zjnu.a02.ai.config.AiSettingsService;
 import cn.zjnu.a02.common.api.ApiResponse;
 import cn.zjnu.a02.common.db.Db;
 import cn.zjnu.a02.platform.security.AuthContext;
@@ -71,7 +72,21 @@ public class PlatformController {
     /** 系统配置（雷达权重、模型分层、限流与成本参数，可截图展示）。 */
     @GetMapping("/config")
     public ApiResponse<List<Map<String, Object>>> config() {
-        return ApiResponse.ok(db.camelList("SELECT cfg_key, cfg_value, remark FROM sys_config ORDER BY cfg_key"));
+        List<Map<String, Object>> rows = db.camelList(
+                "SELECT cfg_key, cfg_value, remark FROM sys_config ORDER BY cfg_key");
+        for (Map<String, Object> row : rows) {
+            Object key = row.containsKey("cfgKey") ? row.get("cfgKey") : row.get("cfg_key");
+            Object value = row.containsKey("cfgValue") ? row.get("cfgValue") : row.get("cfg_value");
+            if (AiSettingsService.isSecretKey(key == null ? null : String.valueOf(key))) {
+                String masked = AiSettingsService.mask(value == null ? null : String.valueOf(value));
+                if (row.containsKey("cfgValue")) {
+                    row.put("cfgValue", masked);
+                } else {
+                    row.put("cfg_value", masked);
+                }
+            }
+        }
+        return ApiResponse.ok(rows);
     }
 
     /** 隐私与 AI 伦理处理说明（FR-7.5 / NFR-3 / NFR-4）。 */

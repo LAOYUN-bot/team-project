@@ -48,6 +48,8 @@ public class PerceptionController {
         result.put("username", user.username());
         result.put("role", user.role());
         result.put("profileComplete", perception.isProfileComplete(user.userId()));
+        result.put("basicProfileComplete", perception.isBasicProfileComplete(user.userId()));
+        result.put("assessmentComplete", perception.isAssessmentComplete(user.userId()));
         result.put("context", perception.userContext(user.userId()));
         return ApiResponse.ok(result);
     }

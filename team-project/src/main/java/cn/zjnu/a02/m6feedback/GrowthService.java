@@ -57,7 +57,12 @@ public class GrowthService {
             radar.put("previousVersion", latestVersion > 1 ? latestVersion - 1 : null);
             result.put("radar", radar);
         } else {
-            result.put("radar", Map.of("version", 0, "dimensions", List.of(), "previousVersion", null));
+            // Map.of 不接受 null 值；管理员等尚未测评的用户需要返回空雷达而不是 500
+            Map<String, Object> emptyRadar = new LinkedHashMap<>();
+            emptyRadar.put("version", 0);
+            emptyRadar.put("dimensions", List.of());
+            emptyRadar.put("previousVersion", null);
+            result.put("radar", emptyRadar);
         }
 
         // ② 进度环
