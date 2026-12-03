@@ -92,7 +92,9 @@ public class RadarService implements RadarQueryPort {
     public Map<String, Object> createVersion(long userId, String triggeredBy, Long targetJobId) {
         Map<String, Double> assessment = latestAssessmentScores(userId);
         Map<String, Double> simulation = simulationDimensionScores(userId);
-        Double completion = taskCompletionRate(userId);
+        // 任务进度分（不是裸完成率）：0% 记 50 分、100% 记 100 分，
+        // 避免"刚开始做本周任务、只完成 1/8 就被判成能力下降"的观感。
+        Double completion = taskProgressScore(userId);
         Double streak = streakScore(userId);
         Double timeliness = timelinessScore(userId);
         Double project = projectTagScore(userId);
@@ -280,6 +282,21 @@ public class RadarService implements RadarQueryPort {
         }
         long done = db.count("SELECT COUNT(*) FROM learning_task WHERE user_id=? AND status='DONE'", userId);
         return done * 100.0 / total;
+    }
+
+    /**
+     * 任务进度分：把裸完成率折算成 50—100 的可比分数。
+     *
+     * <p>裸完成率（done/total）在计划刚开始时会很低（完成 1/8 只有 12.5 分），
+     * 直接参与加权会让"完成本周任务"看起来像能力倒退。这里保留"完成得越多分越高"的
+     * 单调关系，同时给一个 50 分的基线：0% → 50，50% → 75，100% → 100。
+     */
+    private Double taskProgressScore(long userId) {
+        Double rate = taskCompletionRate(userId);
+        if (rate == null) {
+            return null;
+        }
+        return Math.round((50 + rate / 2) * 10) / 10.0;
     }
 
     private Double streakScore(long userId) {

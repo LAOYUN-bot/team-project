@@ -69,23 +69,30 @@ public class DecisionEventListener {
         }
     }
 
+    /** 任务状态变化的合并窗口：只合并同一批连续点击产生的重复事件，不再阻塞后续真实进度。 */
+    private static final long TASK_THROTTLE_SECONDS = 10;
+
     @EventListener
     @Transactional
     public void onTaskChanged(Events.TaskChanged event) {
         try {
-            // 节流：1 小时内已因任务变化重算过则跳过（截止时间在 Java 侧计算，保持 SQL 方言无关）
+            // 节流：仅合并 10 秒内的重复事件（原实现按 1 小时节流，会导致"完成本周任务后能力毫无变化"）
             java.sql.Timestamp cutoff = java.sql.Timestamp.valueOf(
-                    java.time.LocalDateTime.now().minusHours(1));
+                    java.time.LocalDateTime.now().minusSeconds(TASK_THROTTLE_SECONDS));
             long recent = db.count("SELECT COUNT(*) FROM competency_radar WHERE user_id=?"
                     + " AND triggered_by='TASK' AND created_at > ?", event.userId(), cutoff);
             if (recent > 0) {
-                return; // 节流：1 小时内已因任务变化重算过
+                log.debug("任务变化触发画像重算被合并（{} 秒窗口内已有 TASK 版本） userId={}",
+                        TASK_THROTTLE_SECONDS, event.userId());
+                return;
             }
             Long jobId = perception.targetJobId(event.userId());
             radarService.createVersion(event.userId(), "TASK", jobId);
             if (jobId != null) {
                 cognition.calculateAndSave(event.userId(), jobId);
             }
+            log.info("任务变化 → 已生成新画像版本（TASK） userId={} reason={}",
+                    event.userId(), event.reason());
         } catch (Exception e) {
             log.warn("任务变化后重算画像失败 userId={} err={}", event.userId(), e.getMessage());
         }
