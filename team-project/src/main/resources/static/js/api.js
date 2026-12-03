@@ -111,6 +111,8 @@ const Api = (() => {
     me: () => get('/api/users/me'),
     getProfile: () => get('/api/users/me/profile'),
     saveProfile: (b) => put('/api/users/me/profile', b),
+    guidance: () => get('/api/profile/guidance'),
+    profileOptions: (jobId) => get('/api/profile/options' + (jobId ? `?jobId=${jobId}` : '')),
     getConsent: () => get('/api/users/me/consent'),
     saveConsent: (b) => post('/api/users/me/consent', b),
     exportData: () => get('/api/users/me/data'),

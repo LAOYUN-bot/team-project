@@ -585,3 +585,29 @@ td b, td strong { color: var(--text); font-weight: 600; }
   color: var(--primary-deep);
   font-weight: 600;
 }
+
+/* ============================ 20. 建议弹窗 ============================== */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 60; padding: 24px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(17, 24, 39, 0.38);
+}
+.modal {
+  width: 100%; max-width: 520px; max-height: 82vh; overflow: auto;
+  background: var(--surface); border-radius: var(--radius);
+  box-shadow: 0 24px 60px rgba(16, 24, 40, 0.22);
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 18px 20px 6px;
+}
+.modal-body { padding: 0 20px 4px; }
+.modal-row { padding: 12px 0; border-top: 1px solid var(--line-soft); }
+.modal-row:first-child { border-top: none; padding-top: 4px; }
+.modal-k { font-size: 12.5px; color: var(--text-dim); margin-bottom: 4px; }
+.modal-v { font-size: 14px; line-height: 1.65; color: var(--text); }
+.modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px 18px; }
+
+@media (max-width: 640px) {
+  .modal { max-height: 88vh; }
+}

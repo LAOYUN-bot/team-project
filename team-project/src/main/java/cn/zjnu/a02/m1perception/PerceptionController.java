@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import cn.zjnu.a02.common.api.ApiResponse;
@@ -27,10 +28,13 @@ public class PerceptionController {
 
     private final PerceptionService perception;
     private final DataErasureService dataErasure;
+    private final ProfileGuidanceService guidanceService;
 
-    public PerceptionController(PerceptionService perception, DataErasureService dataErasure) {
+    public PerceptionController(PerceptionService perception, DataErasureService dataErasure,
+                                ProfileGuidanceService guidanceService) {
         this.perception = perception;
         this.dataErasure = dataErasure;
+        this.guidanceService = guidanceService;
     }
 
     /** 公共健康检查（不鉴权）。 */
@@ -57,6 +61,21 @@ public class PerceptionController {
     @GetMapping("/users/me/profile")
     public ApiResponse<Map<String, Object>> getProfile() {
         return ApiResponse.ok(perception.getProfile(AuthContext.userId()));
+    }
+
+    /** 设置页下拉选项：年级列表 + 指定岗位对应的 1-2 个相关专业。 */
+    @GetMapping("/profile/options")
+    public ApiResponse<Map<String, Object>> options(@RequestParam(required = false) Long jobId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("grades", guidanceService.gradeOptions());
+        out.putAll(guidanceService.majorOptions(jobId));
+        return ApiResponse.ok(out);
+    }
+
+    /** 专业 × 目标岗位、年级 × 目标时间的建议（设置页与职业路径页共用）。 */
+    @GetMapping("/profile/guidance")
+    public ApiResponse<Map<String, Object>> guidance() {
+        return ApiResponse.ok(guidanceService.guidance(AuthContext.userId()));
     }
 
     @PutMapping("/users/me/profile")

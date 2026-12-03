@@ -17,6 +17,7 @@ import cn.zjnu.a02.common.event.Events;
 import cn.zjnu.a02.common.util.CommonUtils;
 import cn.zjnu.a02.common.util.JsonUtils;
 import cn.zjnu.a02.m1perception.PerceptionService;
+import cn.zjnu.a02.m1perception.ProfileGuidanceService;
 import cn.zjnu.a02.m2cognition.CognitionService;
 import cn.zjnu.a02.m2cognition.KnowledgeGraphService;
 import cn.zjnu.a02.platform.audit.AuditService;
@@ -40,11 +41,13 @@ public class CareerPathService {
     private final CognitionService cognition;
     private final KnowledgeGraphService graph;
     private final PerceptionService perception;
+    private final ProfileGuidanceService guidanceService;
     private final AuditService audit;
     private final ApplicationEventPublisher publisher;
 
     public CareerPathService(Db db, JsonUtils json, AiService aiService, CognitionService cognition,
                              KnowledgeGraphService graph, PerceptionService perception,
+                             ProfileGuidanceService guidanceService,
                              AuditService audit, ApplicationEventPublisher publisher) {
         this.db = db;
         this.json = json;
@@ -52,6 +55,7 @@ public class CareerPathService {
         this.cognition = cognition;
         this.graph = graph;
         this.perception = perception;
+        this.guidanceService = guidanceService;
         this.audit = audit;
         this.publisher = publisher;
     }
@@ -101,6 +105,13 @@ public class CareerPathService {
         aiContext.put("education", userContext.get("education"));
         aiContext.put("grade", userContext.get("grade"));
         aiContext.put("interestTags", userContext.get("interestTags"));
+        // 专业 / 年级不再是摆设：把「专业与岗位相关度」「该身份可用月数」一起交给模型判断可行性
+        Map<String, Object> guidance = guidanceService.guidance(userId);
+        aiContext.put("major", userContext.get("major"));
+        aiContext.put("gradeMaxMonths", guidance.get("maxMonths"));
+        aiContext.put("gradeNote", guidance.get("gradeNote"));
+        aiContext.put("majorMatchLevel", guidance.get("majorMatchLevel"));
+        aiContext.put("majorNote", guidance.get("majorNote"));
         if (chaos) {
             aiContext.put("__chaos", true);
         }

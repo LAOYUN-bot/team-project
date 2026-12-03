@@ -155,6 +155,52 @@
     }
   }
 
+  /* 年级 / 专业下拉的共用渲染与联动（设置页与完善资料页共用） */
+  function gradeOptionsHtml(grades, current) {
+    const list = grades || ['大一', '大二', '大三', '大四', '研一', '研二', '研三', '应届', '已毕业', '在职'];
+    return ['<option value="">请选择</option>']
+      .concat(list.map((g) => `<option ${g === current ? 'selected' : ''}>${esc(g)}</option>`))
+      .concat(current && !list.includes(current) ? [`<option selected>${esc(current)}</option>`] : [])
+      .join('');
+  }
+
+  function majorOptionsHtml(majors, current) {
+    const list = majors || [];
+    const known = !current || list.includes(current);
+    return ['<option value="">请选择</option>']
+      .concat(list.map((m) => `<option value="${esc(m)}" ${m === current ? 'selected' : ''}>${esc(m)}</option>`))
+      .concat(!known ? [`<option value="${esc(current)}" selected>${esc(current)}</option>`] : [])
+      .concat('<option value="__other__">其他（自行填写）</option>')
+      .join('');
+  }
+
+  function wireMajorSelect(prefix) {
+    const select = $(`#${prefix}-major`);
+    const custom = $(`#${prefix}-majorCustom`);
+    if (!select || !custom) return;
+    const sync = () => { custom.style.display = select.value === '__other__' ? 'block' : 'none'; };
+    select.addEventListener('change', sync);
+    sync();
+    const jobSelect = $(`#${prefix}-targetJob`);
+    if (jobSelect) {
+      jobSelect.addEventListener('change', async () => {
+        const chosen = jobSelect.value;
+        const next = await api.profileOptions(chosen && chosen !== '__other__' ? Number(chosen) : null)
+          .catch(() => null);
+        const keep = select.value;
+        select.innerHTML = majorOptionsHtml((next && next.majors) || [], keep);
+        if (keep && keep !== '__other__') select.value = keep;
+        sync();
+      });
+    }
+  }
+
+  function readMajorValue(prefix) {
+    const select = $(`#${prefix}-major`);
+    const custom = $(`#${prefix}-majorCustom`);
+    return select.value === '__other__' ? (custom.value || '').trim() : select.value;
+  }
+
   function jobPickerHtml(prefix, jobs, profile) {
     const groups = jobGroups(jobs);
     const current = (jobs || []).find((j) => String(j.id) === String(profile.targetJobId));
@@ -653,12 +699,82 @@
     }, 2000);
   }
 
+  /** 专业 / 年级建议弹窗：目标时间填多少、专业是否对口，集中在一个弹窗里说清楚。 */
+  function openGuidanceModal(guidance, onUseSuggested) {
+    const g = (guidance && guidance.grade) || {};
+    const m = (guidance && guidance.major) || {};
+    const rows = [];
+
+    if (g.recognized) {
+      rows.push(`<div class="modal-row">
+        <div class="modal-k">年级 × 目标时间</div>
+        <div class="modal-v">建议 <strong>${g.suggestedMonths}</strong> 个月左右（按「${esc(g.value || '')}」可用约 ${g.maxMonths} 个月）
+          <div class="hint">${esc(g.note || '')}</div>
+        </div></div>`);
+    } else {
+      rows.push(`<div class="modal-row">
+        <div class="modal-k">年级 × 目标时间</div>
+        <div class="modal-v">${esc(g.note || '')}</div></div>`);
+    }
+
+    rows.push(`<div class="modal-row">
+      <div class="modal-k">专业 × 目标岗位</div>
+      <div class="modal-v">${esc(m.level || '未知')}相关${(m.relatedMajors || []).length
+        ? `（该方向常见专业：${esc(m.relatedMajors.join(' / '))}）` : ''}
+        <div class="hint">${esc(m.advice || '')}</div>
+      </div></div>`);
+
+    if (((guidance && guidance.warnings) || []).length) {
+      rows.push(`<div class="callout warn">${guidance.warnings.map((w) => esc(w)).join('<br>')}</div>`);
+    }
+
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="目标时间建议">
+      <div class="modal-head">
+        <div class="card-title">先看一下建议</div>
+        <button class="btn ghost sm" data-close>关闭</button>
+      </div>
+      <div class="modal-body">${rows.join('')}</div>
+      <div class="modal-foot">
+        ${g.recognized ? `<button class="primary" data-use>用 ${g.suggestedMonths} 个月试试</button>` : ''}
+        <button class="btn ghost" data-close>知道了</button>
+      </div>
+    </div>`;
+
+    const close = () => mask.remove();
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask) close();
+    });
+    mask.querySelectorAll('[data-close]').forEach((el) => el.addEventListener('click', close));
+    const use = mask.querySelector('[data-use]');
+    if (use) {
+      use.addEventListener('click', () => {
+        if (typeof onUseSuggested === 'function') onUseSuggested(g.suggestedMonths);
+        close();
+      });
+    }
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        close();
+        document.removeEventListener('keydown', onEsc);
+      }
+    };
+    document.addEventListener('keydown', onEsc);
+    document.body.appendChild(mask);
+  }
+
   async function viewPath() {
-    const [path, match, generation] = await Promise.all([
+    const [path, match, generation, guide] = await Promise.all([
       api.path().catch(() => ({ exists: false })),
       api.match().catch(() => null),
       api.pathStatus().catch(() => null),
+      api.guidance().catch(() => null),
     ]);
+    const gd = guide || {};
+    const gdGrade = gd.grade || {};
+    const maxMonths = gd.maxMonths || null;
+    const suggestMonths = gd.suggestedMonths || null;
     const running = generation?.status === 'RUNNING';
     const failed = generation?.status === 'FAILED' ? (generation.error || '上次生成没有完成') : '';
 
@@ -729,12 +845,14 @@
             <div class="btn-row">
               <label class="hint" style="align-self:center">目标时间（月）</label>
               <input id="target-months" type="text" inputmode="numeric" pattern="[0-9]*"
-                aria-label="目标时间（月）" placeholder="例如 6" autocomplete="off" style="width:84px"
-                value="${path.targetMonths || (path.exists ? (path.horizonYears || 0) * 12 : '')}" />
+                aria-label="目标时间（月）" placeholder="${suggestMonths || '例如 6'}" autocomplete="off" style="width:84px"
+                value="${path.targetMonths || (path.exists ? (path.horizonYears || 0) * 12 : (suggestMonths || ''))}" />
+              <button class="btn ghost" id="btn-guidance">建议</button>
               <button class="primary" id="btn-generate">${path.exists ? '重新制定' : '开始制定'}</button>
               ${path.exists ? '<button class="btn ghost" id="btn-replan">换个思路</button>' : ''}
             </div>
           </div>
+          <div id="months-hint" class="callout warn" style="margin:6px 0 10px;display:none"></div>
           <div id="path-progress"></div>
           ${failed ? `<div class="callout warn" style="margin-bottom:10px">上次生成没有完成：${esc(failed)}。可以调整目标时间后重试。</div>` : ''}
           <div class="hint" style="margin:6px 0 10px">先用模型判断这个时间是否可行；不可行会直接说明原因，不会硬编计划。</div>
@@ -745,6 +863,30 @@
       </div>`;
 
     $('#btn-generate').addEventListener('click', () => generatePath(Number($('#target-months').value)));
+
+    const monthsInput = $('#target-months');
+    const hintBox = $('#months-hint');
+    const applyMonths = (value) => {
+      if (!monthsInput || !value) return;
+      monthsInput.value = value;
+      monthsInput.dispatchEvent(new Event('input'));
+    };
+    if (monthsInput && hintBox) {
+      monthsInput.addEventListener('input', () => {
+        const v = Number(monthsInput.value);
+        if (maxMonths && v > maxMonths) {
+          hintBox.style.display = 'block';
+          hintBox.innerHTML = `按你的年级（${esc(gdGrade.value || '')}），可用时间大约 ${maxMonths} 个月；填 ${v} 个月很可能被判为不现实，建议 ${suggestMonths} 个月左右。`;
+        } else {
+          hintBox.style.display = 'none';
+          hintBox.innerHTML = '';
+        }
+      });
+    }
+    const openAdvice = () => openGuidanceModal(gd, applyMonths);
+    const btnGuidance = $('#btn-guidance');
+    if (btnGuidance) btnGuidance.addEventListener('click', openAdvice);
+    if (!path.exists && gdGrade.recognized) setTimeout(openAdvice, 0);
     const replan = $('#btn-replan');
     if (replan) replan.addEventListener('click', () => guard(async () => {
       await api.replan();
@@ -1321,13 +1463,22 @@
    * 设置
    * ================================================================== */
   async function viewSettings() {
-    const [{ profile }, jobs, usage, aiCfg] = await Promise.all([
+    const [{ profile }, jobs, usage, aiCfg, guide] = await Promise.all([
       api.getProfile(),
       api.jobs().catch(() => []),
       api.llmStats(7).catch(() => null),
       state.me?.role === 'ADMIN' ? api.aiConfig().catch(() => null) : Promise.resolve(null),
+      api.guidance().catch(() => null),
     ]);
     const p = profile || {};
+    const gd = guide || {};
+    const gdGrade = gd.grade || {};
+    const gdMajor = gd.major || {};
+    const opts = await api.profileOptions(p.targetJobId).catch(() => null);
+    const gradeOptions = gradeOptionsHtml(opts && opts.grades, p.grade || '');
+    const majorOptions = majorOptionsHtml(opts && opts.majors, p.major || '');
+    const majorKnown = !p.major || ((opts && opts.majors) || []).includes(p.major);
+    const majorValue = p.major || '';
     const budget = usage?.budget || {};
     const ov = usage?.overview || {};
     const ai = aiCfg || {};
@@ -1346,8 +1497,24 @@
                 ${['专科', '本科', '硕士', '博士', '其他'].map((v) => `<option ${p.education === v ? 'selected' : ''}>${v}</option>`).join('')}
               </select>
             </div>
-            <div class="field"><label>专业</label><input id="s-major" value="${esc(p.major || '')}" /></div>
-            <div class="field"><label>年级 / 身份</label><input id="s-grade" value="${esc(p.grade || '')}" placeholder="如：大三、应届" /></div>
+            <div class="field">
+              <label>专业</label>
+              <select id="s-major">${majorOptions}</select>
+              <input id="s-majorCustom" maxlength="40" placeholder="填写你的专业" style="margin-top:6px;display:none"
+                value="${majorKnown ? '' : esc(majorValue)}" />
+            </div>
+            <div class="field">
+              <label>年级 / 身份</label>
+              <select id="s-grade">${gradeOptions}</select>
+            </div>
+            <div class="field full">
+              <div class="callout muted" style="margin:0">
+                <div><strong>专业 × 目标岗位：</strong>${esc(gdMajor.level || '未知')}相关${gdMajor.relatedMajors?.length ? `（该方向常见专业：${esc(gdMajor.relatedMajors.join(' / '))}）` : ''}${gdMajor.advice ? ` · ${esc(gdMajor.advice)}` : ''}</div>
+                <div style="margin-top:6px"><strong>年级 × 目标时间：</strong>${gdGrade.recognized
+                  ? `建议 ${gdGrade.suggestedMonths} 个月左右（可用约 ${gdGrade.maxMonths} 个月）· ${esc(gdGrade.note || '')}`
+                  : esc(gdGrade.note || '填写年级后可以给出更贴合的时长建议')}</div>
+              </div>
+            </div>
             <div class="field"><label>工作年限</label><input id="s-workYears" type="number" min="0" max="40" value="${p.workYears ?? 0}" /></div>
             ${jobPickerHtml('s', jobs, p)}
             <div class="field full">
@@ -1443,12 +1610,16 @@
       </div>`;
 
     wireJobPicker('s', jobs);
+
+    wireMajorSelect('s');
     $('#btn-save-profile').addEventListener('click', () => guard(async () => {
       const jobChoice = readJobPicker('s');
       const beforeJob = state.me?.context?.targetJobId;
+      const majorValue = readMajorValue('s');
+      if (!majorValue) throw new Error('请选择专业');
       await api.saveProfile({
         education: $('#s-education').value,
-        major: $('#s-major').value,
+        major: majorValue,
         grade: $('#s-grade').value,
         workYears: Number($('#s-workYears').value || 0),
         currentJob: p.currentJob || '',
@@ -1554,6 +1725,10 @@
       api.jobs().catch(() => []),
     ]);
     const p = profile || {};
+    const opts = await api.profileOptions(p.targetJobId).catch(() => null);
+    const gradeOptions = gradeOptionsHtml(opts && opts.grades, p.grade || '');
+    const majorOptions = majorOptionsHtml(opts && opts.majors, p.major || '');
+    const majorKnown = !p.major || ((opts && opts.majors) || []).includes(p.major);
 
     $('#page').innerHTML = `
       ${pageHead('先花几分钟了解你', '先填基础信息，下一步再做一次能力自评。')}
@@ -1568,8 +1743,16 @@
                 ${['专科', '本科', '硕士', '博士', '其他'].map((v) => `<option ${p.education === v ? 'selected' : ''}>${v}</option>`).join('')}
               </select>
             </div>
-            <div class="field"><label>专业</label><input id="f-major" value="${esc(p.major || '')}" placeholder="如：计算机科学与技术" /></div>
-            <div class="field"><label>年级 / 身份</label><input id="f-grade" value="${esc(p.grade || '')}" placeholder="如：大三、应届" /></div>
+            <div class="field">
+              <label>专业</label>
+              <select id="f-major">${majorOptions}</select>
+              <input id="f-majorCustom" maxlength="40" placeholder="填写你的专业" style="margin-top:6px;display:none"
+                value="${majorKnown ? '' : esc(p.major || '')}" />
+            </div>
+            <div class="field">
+              <label>年级 / 身份</label>
+              <select id="f-grade">${gradeOptions}</select>
+            </div>
             <div class="field"><label>工作年限</label><input id="f-workYears" type="number" min="0" max="40" value="${p.workYears ?? 0}" /></div>
             ${jobPickerHtml('f', jobs, p)}
             <div class="field full">
@@ -1595,11 +1778,14 @@
       </div>`;
 
     wireJobPicker('f', jobs);
+    wireMajorSelect('f');
     $('#btn-save-basic').addEventListener('click', () => guard(async () => {
       const jobChoice = readJobPicker('f');
+      const majorValue = readMajorValue('f');
+      if (!majorValue) throw new Error('请选择专业');
       await api.saveProfile({
         education: $('#f-education').value,
-        major: $('#f-major').value,
+        major: majorValue,
         grade: $('#f-grade').value,
         workYears: Number($('#f-workYears').value || 0),
         currentJob: p.currentJob || '',
